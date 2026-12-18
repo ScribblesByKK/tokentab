@@ -8,10 +8,12 @@ import http.server
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
 DIST = HERE / "dist"
@@ -27,6 +29,116 @@ _state = {
     "lastSummary": "",
     "lastError": "",
 }
+
+
+CONFIG_FILE = pathlib.Path(os.environ.get("CONFIG_PATH", str(HERE / "config.json")))
+
+DISCOVER_SPECS = [
+    ("claude", ".claude/projects"),
+    ("antigravity", ".gemini/antigravity-cli/brain"),
+    ("gemini", ".gemini/tmp"),
+    ("codex", ".codex/sessions"),
+    ("copilot", ".copilot"),
+    ("opencode", ".local/share/opencode"),
+]
+
+
+def _parse_ssh_config_hosts() -> list[str]:
+    cfg = pathlib.Path.home() / ".ssh" / "config"
+    if not cfg.exists():
+        return []
+    hosts: set[str] = set()
+    try:
+        for line in cfg.read_text(errors="ignore").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            m = re.match(r"^Host\s+(.+)$", s, re.IGNORECASE)
+            if not m:
+                continue
+            for token in m.group(1).split():
+                if "*" in token or "?" in token or token.endswith("-wake"):
+                    continue
+                hosts.add(token)
+    except Exception:
+        pass
+    return sorted(hosts)
+
+
+def _probe_host_vendors(host: str, is_local: bool = False) -> dict:
+    if is_local:
+        home = pathlib.Path.home()
+        found = [vid for vid, rel in DISCOVER_SPECS if (home / rel).exists()]
+        return {
+            "host": host,
+            "isLocal": True,
+            "reachable": True,
+            "os": sys.platform,
+            "vendors": found,
+        }
+
+    # Try PowerShell (Windows) first, then POSIX shell (Linux/macOS)
+    rels = [rel for _, rel in DISCOVER_SPECS]
+    ps_list = ",".join("'" + r.replace("/", "\\") + "'" for r in rels)
+    ps_cmd = (
+        "Write-Output 'OS:windows'; "
+        f"foreach ($d in @({ps_list})) {{ "
+        "$p = Join-Path $env:USERPROFILE $d; "
+        "if (Test-Path $p) { Write-Output ('FOUND:' + ($d -replace '\\\\','/')) } }"
+    )
+    try:
+        r = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", host, ps_cmd],
+            capture_output=True, text=True, timeout=15,
+        )
+        if r.returncode == 0 and "OS:windows" in r.stdout:
+            found_rels = {ln.split("FOUND:", 1)[1].strip() for ln in r.stdout.splitlines() if ln.startswith("FOUND:")}
+            vendors = [vid for vid, rel in DISCOVER_SPECS if rel in found_rels]
+            return {"host": host, "isLocal": False, "reachable": True, "os": "windows", "vendors": vendors}
+    except Exception:
+        pass
+
+    sh_checks = "; ".join(f'[ -e "$HOME/{rel}" ] && echo "FOUND:{rel}"' for rel in rels)
+    try:
+        r = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", host, f'echo "OS:$(uname -s)"; ({sh_checks}) || true'],
+            capture_output=True, text=True, timeout=15,
+        )
+        if r.returncode == 0 and "OS:" in r.stdout:
+            os_name = next((ln.split("OS:", 1)[1].strip().lower() for ln in r.stdout.splitlines() if ln.startswith("OS:")), "unix")
+            found_rels = {ln.split("FOUND:", 1)[1].strip() for ln in r.stdout.splitlines() if ln.startswith("FOUND:")}
+            vendors = [vid for vid, rel in DISCOVER_SPECS if rel in found_rels]
+            return {"host": host, "isLocal": False, "reachable": True, "os": os_name, "vendors": vendors}
+    except Exception:
+        pass
+    return {"host": host, "isLocal": False, "reachable": False, "os": "unknown", "vendors": []}
+
+
+def discover_hosts_and_vendors() -> dict:
+    local_name = os.uname().nodename
+    configured_remotes: list[str] = []
+    if CONFIG_FILE.exists():
+        try:
+            cfg = json.loads(CONFIG_FILE.read_text())
+            if cfg.get("machines", {}).get("local", "auto") != "auto":
+                local_name = cfg["machines"]["local"]
+            configured_remotes = list(cfg.get("machines", {}).get("remotes", []))
+        except Exception:
+            pass
+    ssh_hosts = [h for h in _parse_ssh_config_hosts() if h != local_name]
+    all_remotes = sorted(set(configured_remotes) | set(ssh_hosts))
+    results = [_probe_host_vendors(local_name, is_local=True)]
+    if all_remotes:
+        with ThreadPoolExecutor(max_workers=min(6, len(all_remotes))) as ex:
+            results.extend(list(ex.map(_probe_host_vendors, all_remotes)))
+    configured_set = set(configured_remotes)
+    for item in results:
+        item["inConfig"] = item["isLocal"] or (item["host"] in configured_set)
+    return {
+        "local": local_name,
+        "configuredRemotes": configured_remotes,
+        "hosts": results,
+    }
 
 
 def _now_iso() -> str:
@@ -112,6 +224,9 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
         if route == "/api/status":
             with _lock:
                 self._send_json(200, dict(_state))
+            return
+        if route == "/api/discover":
+            self._send_json(200, discover_hosts_and_vendors())
             return
         if route == "/data.json":
             if not DATA_FILE.exists():

@@ -1,0 +1,43 @@
+﻿<#
+.SYNOPSIS
+  Check Windows OpenSSH Server readiness for pull sync, and optionally register
+  a scheduled task to host Agent Spending on Windows.
+.NOTES
+  Remote Windows machines do NOT need -InstallTask — only OpenSSH Server enabled.
+#>
+param(
+  [switch]$InstallTask,
+  [int]$Port = 8791
+)
+
+$ErrorActionPreference = 'Stop'
+$Root = Split-Path -Parent $PSScriptRoot
+
+Write-Output "==> Checking OpenSSH Server (sshd)"
+$sshd = Get-Service -Name sshd -ErrorAction SilentlyContinue
+if (-not $sshd) {
+  Write-Warning "OpenSSH Server is not installed. Run in elevated PowerShell:"
+  Write-Warning "  Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0"
+  Write-Warning "  Start-Service sshd; Set-Service sshd -StartupType Automatic"
+} elseif ($sshd.Status -ne 'Running') {
+  Write-Warning "sshd is installed but status is $($sshd.Status). Start it with: Start-Service sshd"
+} else {
+  Write-Output "    sshd is Running"
+}
+
+Write-Output "==> Checking detected agent directories under $env:USERPROFILE"
+foreach ($rel in @('.claude\projects', '.gemini\antigravity-cli\brain', '.gemini\tmp', '.codex\sessions', '.copilot', '.local\share\opencode')) {
+  $full = Join-Path $env:USERPROFILE $rel
+  if (Test-Path $full) { Write-Output "    FOUND: $rel" }
+}
+
+if ($InstallTask) {
+  Write-Output "==> Registering scheduled task 'AgentSpendingDashboard' (logon + daily 06:00 refresh via server.py)"
+  $py = (Get-Command python3 -ErrorAction SilentlyContinue)?.Source
+  if (-not $py) { $py = (Get-Command python -ErrorAction Stop).Source }
+  $envCmd = "set BIND_HOST=127.0.0.1&& set PORT=$Port&& set REFRESH_HOUR=6&& `"$py`" `"$Root\server.py`""
+  $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c $envCmd" -WorkingDirectory $Root
+  $trigger = New-ScheduledTaskTrigger -AtLogOn
+  Register-ScheduledTask -TaskName "AgentSpendingDashboard" -Action $action -Trigger $trigger -Force | Out-Null
+  Write-Output "    Registered. Start now with: Start-ScheduledTask -TaskName AgentSpendingDashboard"
+}

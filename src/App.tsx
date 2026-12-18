@@ -21,6 +21,7 @@ import { ActivityPanel } from './components/ActivityPanel'
 import { TokensPanel } from './components/TokensPanel'
 import { BreakdownPanel } from './components/BreakdownPanel'
 import { SettingsDrawer } from './components/SettingsDrawer'
+import { SetupModal } from './components/SetupModal'
 
 const TABS: { id: TabId; label: string; icon: typeof BarChart3 }[] = [
   { id: 'overview', label: 'Overview', icon: BarChart3 },
@@ -72,6 +73,7 @@ export default function App() {
 
   const [overrides, setOverrides] = useState<UserOverrides>(() => loadOverrides())
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [setupOpen, setSetupOpen] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [refreshNote, setRefreshNote] = useState('')
 
@@ -371,17 +373,42 @@ export default function App() {
     )
   }
 
-  if (error || !payload || !derived) {
+  if (error || !payload || !derived || derived.daily.length === 0) {
+    const isEmpty = !error && payload && derived && derived.daily.length === 0
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center gap-3 p-6 text-center">
-        <h1 className="text-lg font-semibold">Unable to load usage data</h1>
-        <p className="text-sm text-stone-500 max-w-md">{error ?? 'data.json is missing. Run python3 collect.py first.'}</p>
-        <button
-          onClick={() => fetchData()}
-          className="px-4 py-2 rounded-lg bg-stone-900 dark:bg-amber-500 text-white dark:text-stone-950 text-xs font-medium cursor-pointer"
-        >
-          Retry
-        </button>
+      <div className="min-h-screen flex flex-col items-center justify-center p-6">
+        <div className="card max-w-md w-full p-6 text-center space-y-4">
+          <div className="w-10 h-10 mx-auto rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-white font-bold">
+            $
+          </div>
+          <div>
+            <h1 className="text-lg font-semibold">
+              {isEmpty ? 'No usage data yet' : 'Welcome to Agent Spending'}
+            </h1>
+            <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
+              {error
+                ? 'Run your first sync to pull local and SSH host logs into data.json, or open Setup to discover hosts.'
+                : 'No agent logs matched yet. Open Setup to discover SSH hosts and check platform requirements.'}
+            </p>
+            {error && <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-2 font-mono break-all">{error}</p>}
+          </div>
+          <div className="flex items-center justify-center gap-2 flex-wrap">
+            <button
+              onClick={triggerSync}
+              disabled={refreshing}
+              className="px-4 py-2 rounded-lg bg-stone-900 dark:bg-amber-500 text-white dark:text-stone-950 text-xs font-medium cursor-pointer disabled:opacity-60"
+            >
+              {refreshing ? 'Syncing…' : 'Run first sync'}
+            </button>
+            <button
+              onClick={() => setSetupOpen(true)}
+              className="px-4 py-2 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-medium hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+            >
+              Open Setup & Hosts
+            </button>
+          </div>
+        </div>
+        <SetupModal open={setupOpen} onClose={() => setSetupOpen(false)} onTriggerSync={triggerSync} refreshing={refreshing} />
       </div>
     )
   }
@@ -398,6 +425,7 @@ export default function App() {
         dark={dark}
         onToggleDark={() => setDark(d => !d)}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSetup={() => setSetupOpen(true)}
         onExportCsv={handleExportCsv}
         onReload={triggerSync}
         refreshing={refreshing}
@@ -617,6 +645,12 @@ export default function App() {
         overrides={overrides}
         onChangeOverrides={handleOverridesChange}
         onReset={handleResetOverrides}
+      />
+      <SetupModal
+        open={setupOpen}
+        onClose={() => setSetupOpen(false)}
+        onTriggerSync={triggerSync}
+        refreshing={refreshing}
       />
     </div>
   )

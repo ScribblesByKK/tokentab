@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Download, Moon, RefreshCw, Server, Settings, Sun } from 'lucide-react'
+import { AlertTriangle, Download, Moon, RefreshCw, Server, Settings, Sun, Terminal } from 'lucide-react'
 import type { MachineStatus, VendorMeta } from '../types'
 import { relativeTime } from '../utils/format'
 
@@ -11,6 +11,7 @@ interface HeaderProps {
   dark: boolean
   onToggleDark: () => void
   onOpenSettings: () => void
+  onOpenSetup: () => void
   onExportCsv: () => void
   onReload: () => void
   refreshing?: boolean
@@ -26,6 +27,7 @@ export function Header({
   dark,
   onToggleDark,
   onOpenSettings,
+  onOpenSetup,
   onExportCsv,
   onReload,
   refreshing = false,
@@ -158,6 +160,14 @@ export function Header({
           >
             <Download className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">CSV</span>
+          </button>
+          <button
+            onClick={onOpenSetup}
+            title="Host discovery & cross-platform setup guide"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 transition cursor-pointer"
+          >
+            <Terminal className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">Setup</span>
           </button>
           <button
             onClick={onOpenSettings}
