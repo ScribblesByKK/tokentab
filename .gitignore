@@ -1,0 +1,9 @@
+cache/
+data/
+node_modules/
+dist/
+data.js
+public/data.json
+*.log
+.env
+tsconfig.tsbuildinfo

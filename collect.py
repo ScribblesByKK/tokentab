@@ -1,0 +1,1198 @@
+#!/usr/bin/env python3
+"""Collect multi-vendor coding agent usage from local + SSH remotes and write data.json."""
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import urllib.parse
+from collections import Counter, defaultdict
+
+HERE = pathlib.Path(__file__).resolve().parent
+CACHE = pathlib.Path(os.environ.get("CACHE_DIR", str(HERE / "cache")))
+ORIGINS_CACHE_PATH = CACHE / "origins.json"
+CONFIG_PATH = pathlib.Path(os.environ.get("CONFIG_PATH", str(HERE / "config.json")))
+PUBLIC_DATA = pathlib.Path(os.environ.get("PUBLIC_DATA_PATH", str(HERE / "public" / "data.json")))
+DIST_DATA = pathlib.Path(os.environ.get("DIST_DATA_PATH", str(HERE / "dist" / "data.json")))
+LEGACY_DATA_JS = HERE / "data.js"
+
+FALLBACK_PALETTE = [
+    "#06b6d4", "#ec4899", "#f97316", "#84cc16", "#a855f7",
+    "#0ea5e9", "#f43f5e", "#22c55e", "#eab308", "#64748b",
+]
+
+VENDOR_LABELS = {
+    "claude": "Claude Code",
+    "antigravity": "Antigravity",
+    "gemini": "Gemini CLI",
+    "codex": "Codex CLI",
+    "copilot": "GitHub Copilot",
+    "opencode": "OpenCode",
+    "amp": "Amp",
+    "droid": "Droid",
+    "codebuff": "Codebuff",
+    "hermes": "Hermes",
+    "pi": "pi-agent",
+    "goose": "Goose",
+    "kilo": "Kilo",
+    "kimi": "Kimi",
+    "qwen": "Qwen",
+    "openclaw": "OpenClaw",
+    "grok": "Grok Build",
+    "zcode": "ZCode",
+    "cline": "Cline",
+    "dsh": "DeepSeek Harness",
+}
+
+# Safe remote paths to mirror per vendor (never sync OAuth tokens or credential files).
+REMOTE_VENDOR_SPECS = [
+    {"vendor": "claude", "remote_rel": ".claude/projects", "local_rel": ".claude/projects", "is_dir": True},
+    {"vendor": "antigravity", "remote_rel": ".gemini/antigravity-cli/brain", "local_rel": ".gemini/antigravity-cli/brain", "is_dir": True},
+    {"vendor": "antigravity", "remote_rel": ".gemini/antigravity-cli/conversation_summaries.db", "local_rel": ".gemini/antigravity-cli/conversation_summaries.db", "is_dir": False},
+    {"vendor": "codex", "remote_rel": ".codex/sessions", "local_rel": ".codex/sessions", "is_dir": True},
+    {"vendor": "gemini", "remote_rel": ".gemini/tmp", "local_rel": ".gemini/tmp", "is_dir": True},
+    {"vendor": "opencode", "remote_rel": ".local/share/opencode", "local_rel": ".local/share/opencode", "is_dir": True},
+]
+
+LOCAL_TZ = datetime.datetime.now().astimezone().tzinfo
+
+
+def load_config() -> dict:
+    if CONFIG_PATH.exists():
+        return json.loads(CONFIG_PATH.read_text())
+    return {
+        "machines": {"local": "auto", "remotes": ["work-laptop", "gaming-pc"]},
+        "vendors": {},
+        "customPricing": {"models": {}},
+        "since": None,
+        "projectAliases": {},
+    }
+
+
+def vendor_meta(vid: str, cfg: dict) -> dict:
+    configured = cfg.get("vendors", {}).get(vid, {})
+    if configured.get("color"):
+        color = configured["color"]
+    else:
+        idx = int(hashlib.md5(vid.encode()).hexdigest(), 16) % len(FALLBACK_PALETTE)
+        color = FALLBACK_PALETTE[idx]
+    return {
+        "id": vid,
+        "label": configured.get("label") or VENDOR_LABELS.get(vid, vid.replace("-", " ").title()),
+        "color": color,
+        "plan": configured.get("plan", "Unknown"),
+        "monthlyFee": float(configured.get("monthlyFee", 0) or 0),
+        "billing": configured.get("billing", "payg"),
+        "enabled": bool(configured.get("enabled", True)),
+    }
+
+
+def normalize_origin_url(url: str) -> str | None:
+    """Turn any git remote URL into the canonical repo name (without org/owner prefix)."""
+    if not url:
+        return None
+    u = url.strip()
+    if not u:
+        return None
+    # SCP-like SSH syntax: git@github.com:owner/repo.git
+    m = re.match(r"^(?:[^@]+@)?[^:/]+:(.+)$", u)
+    if m and "://" not in u:
+        path = m.group(1)
+    elif "://" in u:
+        parsed = urllib.parse.urlparse(u)
+        path = parsed.path
+    else:
+        path = u
+    path = urllib.parse.unquote(path).strip("/")
+    # Handle Azure DevOps /org/proj/_git/repo
+    if "/_git/" in path:
+        path = path.split("/_git/", 1)[1]
+    if path.endswith(".git"):
+        path = path[:-4]
+    parts = [p for p in path.split("/") if p]
+    return parts[-1] if parts else None
+
+
+def clean_path_str(raw: str) -> str:
+    """Convert file:// URI or path into a normalized filesystem path string."""
+    s = (raw or "").strip()
+    if s.startswith("file://"):
+        parsed = urllib.parse.urlparse(s)
+        s = urllib.parse.unquote(parsed.path)
+        # Windows file:///C:/... -> C:/...
+        if re.match(r"^/[A-Za-z]:/", s):
+            s = s[1:]
+    return s.rstrip("/\\") if len(s) > 3 else s
+
+
+WORKTREE_PATH_RE = re.compile(r"^(.*?)/(?:\.claude/worktrees|\.worktrees|worktrees)/([^/]+)(?:/.*)?$", re.IGNORECASE)
+DOT_WORKTREE_RE = re.compile(r"^(.*?)/(\.[^/]*worktree[^/]*)(?:/.*)?$", re.IGNORECASE)
+
+
+def extract_worktree_info(cwd: str) -> tuple[str, str | None]:
+    """Return (parent_path, worktree_name_or_None) for worktree paths."""
+    s = clean_path_str(cwd).replace("\\", "/")
+    if not s:
+        return "", None
+    m = WORKTREE_PATH_RE.match(s)
+    if m:
+        return m.group(1), m.group(2)
+    m = DOT_WORKTREE_RE.match(s)
+    if m:
+        return m.group(1), m.group(2)
+    return s, None
+
+
+def fallback_project_from_cwd(cwd: str, aliases: dict[str, str]) -> str:
+    """Fallback name when a cwd has no git origin URL (strips worktree segments to group under parent)."""
+    parent, _wt = extract_worktree_info(cwd)
+    s = clean_path_str(parent)
+    if not s:
+        return "(no project)"
+    norm = s.replace("\\", "/")
+    low = norm.lower()
+    if "scratch-workspaces/" in low or "claude-scratchpad" in low:
+        return "(scratch)"
+    if (
+        norm in ("/", "/home")
+        or re.match(r"^/home/[^/]+$", norm)
+        or re.match(r"^/users/[^/]+$", low)
+        or re.match(r"^[a-z]:$", low)
+        or re.match(r"^[a-z]:/users/[^/]+$", low)
+        or low.startswith("c:/windows/")
+    ):
+        return "(no project)"
+    base = norm.rstrip("/").split("/")[-1]
+    return aliases.get(base, base or "(no project)")
+
+
+def pretty_project(raw: str, aliases: dict[str, str]) -> str:
+    """Last-resort name from mangled directory name if no cwd was found."""
+    if not raw:
+        return "(no project)"
+    if raw in aliases:
+        return aliases[raw]
+    n = clean_path_str(raw)
+    if "/" in n or "\\" in n:
+        return fallback_project_from_cwd(n, aliases)
+    low = n.lower()
+    if "scratch-workspaces" in low or "claude-scratchpad" in low:
+        return "(scratch)"
+    if low in ("-", "-home", "-home-kumar", "c--windows-system32"):
+        return "(no project)"
+    n = n.lstrip("-")
+    for pre in ("home-kumar-workspace-", "home-kumar-herdr-experiments-", "home-kumar-"):
+        if n.startswith(pre):
+            n = n[len(pre):]
+            break
+    return aliases.get(n, n or "(no project)")
+
+
+class OriginResolver:
+    """Resolve (machine, cwd) -> canonical project name via git origin URL or parent repo/worktree grouping."""
+
+    def __init__(self, local_name: str, aliases: dict[str, str]):
+        self.local_name = local_name
+        self.aliases = aliases
+        self.cache: dict[str, str | None] = {}
+        self.common_dirs: dict[str, str] = {}
+        self.origins_by_project: dict[str, str] = {}
+        self.worktrees_by_project: dict[str, set[str]] = defaultdict(set)
+        if ORIGINS_CACHE_PATH.exists():
+            try:
+                raw = json.loads(ORIGINS_CACHE_PATH.read_text())
+                if isinstance(raw, dict) and ("origins" in raw or "commonDirs" in raw):
+                    self.cache = raw.get("origins", {})
+                    self.common_dirs = raw.get("commonDirs", {})
+                else:
+                    self.cache = raw
+            except Exception:
+                self.cache = {}
+
+    def _key(self, machine: str, cwd: str) -> str:
+        return f"{machine}::{clean_path_str(cwd)}"
+
+    def save(self) -> None:
+        ORIGINS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        ORIGINS_CACHE_PATH.write_text(
+            json.dumps({"origins": self.cache, "commonDirs": self.common_dirs}, indent=2, sort_keys=True)
+        )
+
+    def _resolve_local_batch(self, cwds: set[str]) -> None:
+        for raw in sorted(cwds):
+            cwd = clean_path_str(raw)
+            if not cwd:
+                continue
+            k = self._key(self.local_name, cwd)
+            p = pathlib.Path(cwd)
+            # Walk up when a worktree or temp subfolder was later deleted
+            while not p.exists() and p != p.parent:
+                p = p.parent
+            if not p.exists():
+                continue
+            # Avoid resolving root/home/system dirs unless they actually contain a .git
+            p_str = str(p)
+            if p_str in ("/", "/home") or re.match(r"^/home/[^/]+$", p_str):
+                if not (p / ".git").exists():
+                    self.cache[k] = None
+                    continue
+            try:
+                r = subprocess.run(
+                    ["git", "-C", p_str, "config", "--get", "remote.origin.url"],
+                    capture_output=True, text=True, timeout=5,
+                )
+                url = r.stdout.strip() if r.returncode == 0 else ""
+                self.cache[k] = url or None
+                # Also resolve git-common-dir so local git worktrees without an origin group under their parent repo
+                rc = subprocess.run(
+                    ["git", "-C", p_str, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                    capture_output=True, text=True, timeout=5,
+                )
+                if rc.returncode == 0 and rc.stdout.strip():
+                    self.common_dirs[k] = rc.stdout.strip()
+            except Exception:
+                pass
+
+    def _resolve_remote_batch(self, host: str, cwds: set[str]) -> None:
+        paths = sorted({clean_path_str(c) for c in cwds if clean_path_str(c)})
+        if not paths:
+            return
+        # PowerShell batch query (Windows remotes)
+        ps_items = ",".join("'" + p.replace("'", "''") + "'" for p in paths)
+        ps_cmd = (
+            f"foreach ($p in @({ps_items})) {{ "
+            f"if (Test-Path $p) {{ "
+            f"$u = git -C $p config --get remote.origin.url 2>$null; "
+            f"$g = git -C $p rev-parse --path-format=absolute --git-common-dir 2>$null; "
+            f"Write-Output ('ORIG:' + $p + '|' + ($u -join '') + '|' + ($g -join '')) "
+            f"}} }}"
+        )
+        ok = False
+        try:
+            r = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, ps_cmd],
+                capture_output=True, text=True, timeout=45,
+            )
+            if r.returncode == 0 and "ORIG:" in r.stdout:
+                ok = True
+                for line in r.stdout.splitlines():
+                    if not line.startswith("ORIG:"):
+                        continue
+                    parts = line[5:].split("|")
+                    if len(parts) < 2:
+                        continue
+                    p = parts[0]
+                    u = parts[1].strip()
+                    g = parts[2].strip() if len(parts) >= 3 else ""
+                    self.cache[self._key(host, p)] = u or None
+                    if g:
+                        self.common_dirs[self._key(host, p)] = g
+        except Exception:
+            pass
+        if ok:
+            return
+        # POSIX shell fallback (Linux/macOS remotes)
+        sh_parts = []
+        for p in paths:
+            qp = "'" + p.replace("'", "'\\''") + "'"
+            sh_parts.append(
+                f'if [ -d {qp} ]; then u=$(git -C {qp} config --get remote.origin.url 2>/dev/null || true); g=$(git -C {qp} rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true); printf "ORIG:%s|%s|%s\\n" {qp} "$u" "$g"; fi'
+            )
+        try:
+            r = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "; ".join(sh_parts)],
+                capture_output=True, text=True, timeout=45,
+            )
+            if r.returncode == 0:
+                for line in r.stdout.splitlines():
+                    if line.startswith("ORIG:") and "|" in line[5:]:
+                        parts = line[5:].split("|")
+                        p = parts[0]
+                        u = parts[1].strip() if len(parts) >= 2 else ""
+                        g = parts[2].strip() if len(parts) >= 3 else ""
+                        self.cache[self._key(host, p)] = u or None
+                        if g:
+                            self.common_dirs[self._key(host, p)] = g
+        except Exception:
+            pass
+
+    def resolve_batch(self, machine: str, cwds: set[str], host_online: bool = True) -> None:
+        if not cwds:
+            return
+        if machine == self.local_name:
+            self._resolve_local_batch(cwds)
+        elif host_online:
+            self._resolve_remote_batch(machine, cwds)
+
+    def _lookup_cached(self, store: dict, machine: str, cwd: str):
+        c = clean_path_str(cwd)
+        if not c:
+            return None
+        val = store.get(self._key(machine, c))
+        if val:
+            return val
+        norm = c.replace("\\", "/")
+        parts = norm.split("/")
+        for i in range(len(parts) - 1, 1, -1):
+            anc = "/".join(parts[:i])
+            if store.get(self._key(machine, anc)):
+                return store[self._key(machine, anc)]
+            anc_bs = anc.replace("/", "\\")
+            if store.get(self._key(machine, anc_bs)):
+                return store[self._key(machine, anc_bs)]
+        return None
+
+    def worktree_for_cwd(self, machine: str, cwd: str) -> str | None:
+        parent, wt = extract_worktree_info(cwd)
+        if wt:
+            return wt
+        gdir = self._lookup_cached(self.common_dirs, machine, cwd)
+        if gdir:
+            gnorm = gdir.replace("\\", "/").rstrip("/")
+            if gnorm.endswith("/.git"):
+                repo_root = gnorm[:-5]
+                cnorm = clean_path_str(parent).replace("\\", "/")
+                if cnorm.startswith(repo_root) and cnorm != repo_root:
+                    rel = cnorm[len(repo_root) + 1:].split("/")[0]
+                    if rel.startswith(".") and "worktree" in rel.lower():
+                        return rel
+                elif cnorm and not cnorm.startswith(repo_root):
+                    # Linked sibling git worktree outside main repo dir
+                    return cnorm.split("/")[-1]
+        return None
+
+    def project_for_cwd(self, machine: str, cwd: str, fallback_name: str | None = None) -> str:
+        c = clean_path_str(cwd)
+        wt = self.worktree_for_cwd(machine, c)
+        url = self._lookup_cached(self.cache, machine, c)
+        if url:
+            canon = normalize_origin_url(url)
+            if canon:
+                name = self.aliases.get(canon, self.aliases.get(url, canon))
+                self.origins_by_project.setdefault(name, url)
+                if wt:
+                    self.worktrees_by_project[name].add(wt)
+                return name
+        # Local git repo / linked worktree with no origin: group by parent repo directory name from --git-common-dir
+        gdir = self._lookup_cached(self.common_dirs, machine, c)
+        if gdir:
+            gnorm = gdir.replace("\\", "/").rstrip("/")
+            if gnorm.endswith("/.git"):
+                repo_root = gnorm[:-5]
+                repo_name = repo_root.split("/")[-1]
+                if repo_name:
+                    name = self.aliases.get(repo_name, repo_name)
+                    if wt:
+                        self.worktrees_by_project[name].add(wt)
+                    return name
+        # Non-git path worktree fallback (e.g., <parent>/.claude/worktrees/<wt> or <parent>/.seed-worktree)
+        parent, path_wt = extract_worktree_info(c)
+        if path_wt:
+            parent_name = fallback_project_from_cwd(parent, self.aliases)
+            if parent_name and parent_name not in ("(no project)", "(scratch)"):
+                self.worktrees_by_project[parent_name].add(path_wt)
+                return parent_name
+        if fallback_name:
+            return fallback_name
+        return fallback_project_from_cwd(c, self.aliases)
+
+
+def strip_model_prefix(vendor: str, model: str) -> str:
+    if vendor == "claude" and model.startswith("claude-"):
+        return model[len("claude-"):]
+    return model
+
+
+def custom_cost(model: str, inp: int, out: int, cache_read: int, cache_write: int, pricing: dict) -> float | None:
+    models = pricing.get("models", {}) if isinstance(pricing, dict) else {}
+    rate = models.get(model)
+    if not rate:
+        for k, v in models.items():
+            if k in model or model in k:
+                rate = v
+                break
+    if not rate:
+        return None
+    cost = (
+        inp * float(rate.get("input", 0))
+        + out * float(rate.get("output", 0))
+        + cache_read * float(rate.get("cacheRead", 0))
+        + cache_write * float(rate.get("cacheWrite", 0))
+    ) / 1_000_000.0
+    return round(cost, 6)
+
+
+def resolve_ccusage_bin() -> list[str]:
+    """Resolve the standalone ccusage binary (PATH first, then cached npx binary)."""
+    on_path = shutil.which("ccusage")
+    if on_path:
+        return [on_path]
+    home = pathlib.Path.home()
+    candidates = sorted(
+        home.glob(".npm/_npx/*/node_modules/@ccusage/ccusage-*/bin/ccusage"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for c in candidates:
+        if c.is_file() and os.access(c, os.X_OK):
+            return [str(c)]
+    # Warm the npx cache once if missing.
+    subprocess.run(["npx", "-y", "ccusage@latest", "--version"], capture_output=True, text=True, timeout=120)
+    candidates = sorted(
+        home.glob(".npm/_npx/*/node_modules/@ccusage/ccusage-*/bin/ccusage"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for c in candidates:
+        if c.is_file() and os.access(c, os.X_OK):
+            return [str(c)]
+    return ["npx", "-y", "ccusage@latest"]
+
+
+def run_ccusage(ccbin: list[str], args: list[str], fake_home: pathlib.Path | None = None) -> dict:
+    env = dict(os.environ, NO_COLOR="1", CCUSAGE_TELEMETRY_DISABLED="1")
+    if fake_home is not None:
+        env["HOME"] = str(fake_home)
+    cmd = ccbin + args
+    try:
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=300)
+        if not r.stdout.strip():
+            return {}
+        return json.loads(r.stdout)
+    except Exception as e:
+        print(f"  [warn] ccusage {' '.join(args)} failed: {e}", file=sys.stderr)
+        return {}
+
+
+def probe_remote_paths(host: str) -> tuple[bool, list[str]]:
+    """Return (reachable, list of remote_rel paths that exist on host)."""
+    rels = [s["remote_rel"] for s in REMOTE_VENDOR_SPECS]
+    ps_list = ",".join("'" + r.replace("/", "\\") + "'" for r in rels)
+    ps_cmd = (
+        f"foreach ($d in @({ps_list})) {{ "
+        f"$p = Join-Path $env:USERPROFILE $d; "
+        f"if (Test-Path $p) {{ Write-Output ('FOUND:' + ($d -replace '\\\\','/')) }} }}"
+    )
+    try:
+        r = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", host, ps_cmd],
+            capture_output=True, text=True, timeout=30,
+        )
+        if r.returncode == 0 and ("FOUND:" in r.stdout or not r.stderr.strip()):
+            found = [line.split("FOUND:", 1)[1].strip() for line in r.stdout.splitlines() if line.startswith("FOUND:")]
+            return True, found
+    except subprocess.TimeoutExpired:
+        return False, []
+    except Exception:
+        pass
+
+    # POSIX shell fallback if remote is Linux/macOS
+    sh_checks = "; ".join(f'[ -e "$HOME/{r}" ] && echo "FOUND:{r}"' for r in rels)
+    try:
+        r = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", host, f"({sh_checks}) || true"],
+            capture_output=True, text=True, timeout=30,
+        )
+        if r.returncode == 0:
+            found = [line.split("FOUND:", 1)[1].strip() for line in r.stdout.splitlines() if line.startswith("FOUND:")]
+            return True, found
+    except Exception:
+        pass
+    return False, []
+
+
+def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str]:
+    """Mirror safe vendor dirs from host into cache/<host>. Returns (root, fresh, note)."""
+    dest = CACHE / host
+    # Migrate legacy cache/<host>/projects layout into cache/<host>/.claude/projects if needed
+    legacy_projects = dest / "projects"
+    new_claude_projects = dest / ".claude" / "projects"
+    if legacy_projects.exists() and not new_claude_projects.exists():
+        new_claude_projects.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(legacy_projects), str(new_claude_projects))
+
+    reachable, found = probe_remote_paths(host)
+    if not reachable:
+        if dest.exists() and any(dest.iterdir()):
+            return dest, False, "unreachable, using cached copy"
+        return None, False, "unreachable, no cached copy"
+
+    synced_any = False
+    for spec in REMOTE_VENDOR_SPECS:
+        rel = spec["remote_rel"]
+        if rel not in found:
+            continue
+        target = dest / spec["local_rel"]
+        tmp = dest / (spec["local_rel"] + ".new")
+        shutil.rmtree(tmp, ignore_errors=True)
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+        if spec["is_dir"]:
+            tmp.mkdir(parents=True, exist_ok=True)
+            cmd = ["scp", "-r", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", f"{host}:{rel}/.", str(tmp)]
+        else:
+            tmp.parent.mkdir(parents=True, exist_ok=True)
+            cmd = ["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", f"{host}:{rel}", str(tmp)]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            ok = r.returncode == 0
+        except subprocess.TimeoutExpired:
+            ok = False
+        if ok:
+            if target.exists():
+                if target.is_dir():
+                    shutil.rmtree(target, ignore_errors=True)
+                else:
+                    target.unlink(missing_ok=True)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp.rename(target)
+            synced_any = True
+        else:
+            shutil.rmtree(tmp, ignore_errors=True)
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
+
+    if synced_any or (dest.exists() and any(dest.iterdir())):
+        return dest, True, "ok"
+    return None, False, "no agent data found"
+
+
+def parse_iso_local(ts: str | None) -> datetime.datetime | None:
+    if not ts:
+        return None
+    try:
+        s = ts.replace("Z", "+00:00")
+        dt = datetime.datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.astimezone(LOCAL_TZ)
+    except Exception:
+        return None
+
+
+def collect_claude_for_machine(
+    ccbin: list[str],
+    machine: str,
+    home_root: pathlib.Path,
+    since: str | None,
+    aliases: dict[str, str],
+    pricing: dict,
+    resolver: OriginResolver,
+    host_online: bool,
+    daily_rows: list[dict],
+    session_rows: list[dict],
+    hourly_agg: dict,
+    unpriced: set[str],
+) -> bool:
+    pdir = home_root / ".claude" / "projects"
+    if not pdir.is_dir():
+        return False
+    args_since = ["--since", since] if since else []
+    fake_home = None if home_root == pathlib.Path.home() else home_root
+
+    # 1. Single pass over JSONL logs to gather hourly buckets, unique cwds, and per-(dir,date,model,cwd) / per-session token weights
+    seen_ids: set[str] = set()
+    since_iso = f"{since[:4]}-{since[4:6]}-{since[6:8]}" if since and len(since) == 8 else since
+    all_cwds: set[str] = set()
+    dir_cwds: dict[str, Counter[str]] = defaultdict(Counter)
+    # (raw_proj, date, model_stripped) -> Counter[cwd -> tokens]
+    pdm_cwd_tokens: dict[tuple[str, str, str], Counter[str]] = defaultdict(Counter)
+    # sessionId -> Counter[cwd -> tokens]
+    sess_cwd_tokens: dict[str, Counter[str]] = defaultdict(Counter)
+    sess_titles: dict[str, str] = {}
+    sess_branches: dict[str, Counter[str]] = defaultdict(Counter)
+    sess_efforts: dict[str, Counter[str]] = defaultdict(Counter)
+
+    for proj_subdir in sorted(pdir.iterdir()):
+        if not proj_subdir.is_dir():
+            continue
+        raw_proj = proj_subdir.name
+        for jf in proj_subdir.rglob("*.jsonl"):
+            default_sid = jf.stem if jf.parent == proj_subdir else None
+            try:
+                with jf.open("r", errors="ignore") as fh:
+                    for line in fh:
+                        if '"usage"' not in line and '"cwd"' not in line and '"aiTitle"' not in line and '"gitBranch"' not in line:
+                            continue
+                        try:
+                            obj = json.loads(line)
+                        except Exception:
+                            continue
+                        sid_any = obj.get("sessionId") or default_sid
+                        if obj.get("type") == "ai-title" and obj.get("aiTitle") and sid_any:
+                            sess_titles[sid_any] = str(obj["aiTitle"]).strip()[:120]
+                            continue
+                        if sid_any:
+                            gb = obj.get("gitBranch")
+                            if gb and gb != "HEAD":
+                                sess_branches[sid_any][str(gb)] += 1
+                            eff = obj.get("perTurnEffort") or obj.get("effort")
+                            if eff:
+                                sess_efforts[sid_any][str(eff)] += 1
+                        cwd = obj.get("cwd") or ""
+                        if cwd:
+                            all_cwds.add(cwd)
+                            dir_cwds[raw_proj][cwd] += 1
+                        if '"usage"' not in line:
+                            continue
+                        msg = obj.get("message")
+                        if not isinstance(msg, dict):
+                            continue
+                        usage = msg.get("usage")
+                        if not isinstance(usage, dict):
+                            continue
+                        mid = msg.get("id") or obj.get("uuid")
+                        if mid:
+                            if mid in seen_ids:
+                                continue
+                            seen_ids.add(mid)
+                        dt = parse_iso_local(obj.get("timestamp"))
+                        if dt is None:
+                            continue
+                        date_str = dt.strftime("%Y-%m-%d")
+                        if since_iso and date_str < since_iso:
+                            continue
+                        inp = int(usage.get("input_tokens", 0) or 0)
+                        out = int(usage.get("output_tokens", 0) or 0)
+                        cr = int(usage.get("cache_read_input_tokens", 0) or 0)
+                        cw = int(usage.get("cache_creation_input_tokens", 0) or 0)
+                        toks = inp + out + cr + cw
+                        raw_model = str(msg.get("model") or "")
+                        model = strip_model_prefix("claude", raw_model)
+                        if cwd and toks > 0:
+                            if model:
+                                pdm_cwd_tokens[(raw_proj, date_str, model)][cwd] += toks
+                            sid = obj.get("sessionId") or default_sid
+                            if sid:
+                                sess_cwd_tokens[sid][cwd] += toks
+                        key = (date_str, dt.weekday(), dt.hour, machine, "claude")
+                        bucket = hourly_agg[key]
+                        bucket["tokens"] += toks
+                        bucket["events"] += 1
+            except Exception:
+                continue
+
+    # Batch-resolve all unique cwds on this machine via git remote.origin.url
+    resolver.resolve_batch(machine, all_cwds, host_online=host_online)
+
+    # Compute stable fallback name per Claude project dir (shortest/root cwd so subdirs don't become project names)
+    dir_fallback: dict[str, str] = {}
+    for raw_proj, counter in dir_cwds.items():
+        if counter:
+            # Prefer shortest path among cwds (typically the launch root directory)
+            root_cwd = min(counter.keys(), key=lambda p: (len(p.replace("\\", "/").split("/")), -counter[p]))
+            dir_fallback[raw_proj] = fallback_project_from_cwd(root_cwd, aliases)
+        else:
+            dir_fallback[raw_proj] = pretty_project(raw_proj, aliases)
+
+    def resolve_claude_proj(raw_proj: str, cwd: str) -> str:
+        fb = dir_fallback.get(raw_proj) or pretty_project(raw_proj, aliases)
+        if not cwd:
+            return fb
+        return resolver.project_for_cwd(machine, cwd, fallback_name=fb)
+
+    # 2. Per-project daily breakdowns from ccusage, accurately attributed by git origin URL
+    res = run_ccusage(ccbin, ["claude", "daily", "--json", "--instances"] + args_since, fake_home=fake_home)
+    projects = res.get("projects", {})
+    agg_rows: dict[tuple[str, str, str], dict] = defaultdict(
+        lambda: {"cost": 0.0, "inp": 0, "out": 0, "cr": 0, "cw": 0, "unpriced": False}
+    )
+    found = False
+    for raw_proj, days in projects.items():
+        default_fb = dir_fallback.get(raw_proj) or pretty_project(raw_proj, aliases)
+        # Check if the directory's root cwd itself has an origin (fallback when a specific day/model has no cwd match)
+        root_cwd = min(dir_cwds[raw_proj].keys(), key=lambda p: (len(p.replace("\\", "/").split("/")), -dir_cwds[raw_proj][p])) if dir_cwds.get(raw_proj) else ""
+        default_proj = resolve_claude_proj(raw_proj, root_cwd) if root_cwd else default_fb
+
+        for day in days:
+            date = day.get("date") or day.get("period")
+            if not date:
+                continue
+            for mb in day.get("modelBreakdowns", []):
+                raw_model = mb.get("modelName", "unknown")
+                model = strip_model_prefix("claude", raw_model)
+                inp = int(mb.get("inputTokens", 0) or 0)
+                out = int(mb.get("outputTokens", 0) or 0)
+                cr = int(mb.get("cacheReadTokens", 0) or 0)
+                cw = int(mb.get("cacheCreationTokens", 0) or 0)
+                cost = float(mb.get("cost", 0) or 0)
+                missing = bool(mb.get("missingPricing", False))
+                if missing and cost == 0:
+                    override = custom_cost(raw_model, inp, out, cr, cw, pricing) or custom_cost(model, inp, out, cr, cw, pricing)
+                    if override is not None:
+                        cost = override
+                        missing = False
+                    else:
+                        unpriced.add(model)
+
+                cwd_weights = pdm_cwd_tokens.get((raw_proj, date, model))
+                if cwd_weights:
+                    proj_weights: dict[str, int] = defaultdict(int)
+                    for c, w in cwd_weights.items():
+                        proj_weights[resolve_claude_proj(raw_proj, c)] += w
+                else:
+                    proj_weights = {default_proj: 1}
+
+                total_w = sum(proj_weights.values()) or 1
+                for proj_name, w in proj_weights.items():
+                    frac = w / total_w
+                    b = agg_rows[(date, proj_name, model)]
+                    b["cost"] += cost * frac
+                    b["inp"] += round(inp * frac)
+                    b["out"] += round(out * frac)
+                    b["cr"] += round(cr * frac)
+                    b["cw"] += round(cw * frac)
+                    b["unpriced"] = b["unpriced"] or missing
+                found = True
+
+    for (date, proj_name, model), b in sorted(agg_rows.items()):
+        daily_rows.append({
+            "date": date,
+            "machine": machine,
+            "vendor": "claude",
+            "project": proj_name,
+            "model": model,
+            "cost": round(b["cost"], 6),
+            "inputTokens": b["inp"],
+            "outputTokens": b["out"],
+            "cacheReadTokens": b["cr"],
+            "cacheWriteTokens": b["cw"],
+            "totalTokens": b["inp"] + b["out"] + b["cr"] + b["cw"],
+            "unpriced": b["unpriced"],
+        })
+
+    # 3. Sessions (attributed to each session's dominant git origin repo by token weight)
+    sres = run_ccusage(ccbin, ["claude", "session", "--json"] + args_since, fake_home=fake_home)
+    for s in sres.get("sessions", []):
+        sid = s.get("sessionId") or s.get("id") or ""
+        if not sid:
+            continue
+        raw_proj = s.get("projectPath", "")
+        scwds = sess_cwd_tokens.get(sid)
+        worktree = None
+        if scwds:
+            proj_w: dict[str, int] = defaultdict(int)
+            wt_w: dict[str, int] = defaultdict(int)
+            for c, w in scwds.items():
+                proj_w[resolve_claude_proj(raw_proj, c)] += w
+                wt_name = resolver.worktree_for_cwd(machine, c)
+                if wt_name:
+                    wt_w[wt_name] += w
+            proj = max(proj_w.items(), key=lambda kv: kv[1])[0]
+            if wt_w:
+                worktree = max(wt_w.items(), key=lambda kv: kv[1])[0]
+        else:
+            root_cwd = min(dir_cwds[raw_proj].keys(), key=lambda p: (len(p.replace("\\", "/").split("/")), -dir_cwds[raw_proj][p])) if dir_cwds.get(raw_proj) else ""
+            proj = resolve_claude_proj(raw_proj, root_cwd) if root_cwd else pretty_project(raw_proj, aliases)
+        models = [strip_model_prefix("claude", m) for m in s.get("modelsUsed", [])]
+        inp = int(s.get("inputTokens", 0) or 0)
+        out = int(s.get("outputTokens", 0) or 0)
+        cr = int(s.get("cacheReadTokens", 0) or 0)
+        cw = int(s.get("cacheCreationTokens", 0) or 0)
+        cost = float(s.get("totalCost", 0) or 0)
+        branch = sess_branches[sid].most_common(1)[0][0] if sess_branches.get(sid) else None
+        effort = sess_efforts[sid].most_common(1)[0][0] if sess_efforts.get(sid) else None
+        session_rows.append({
+            "id": sid,
+            "title": sess_titles.get(sid) or sid[:8],
+            "machine": machine,
+            "vendor": "claude",
+            "project": proj,
+            "worktree": worktree,
+            "branch": branch,
+            "effort": effort,
+            "firstActivity": s.get("firstActivity") or "",
+            "lastActivity": s.get("lastActivity") or "",
+            "cost": round(cost, 6),
+            "inputTokens": inp,
+            "outputTokens": out,
+            "cacheReadTokens": cr,
+            "cacheWriteTokens": cw,
+            "totalTokens": inp + out + cr + cw,
+            "models": models,
+            "unpriced": False,
+        })
+    return found
+
+
+def load_antigravity_summaries(ag_dir: pathlib.Path) -> dict[str, dict]:
+    db = ag_dir / "conversation_summaries.db"
+    if not db.exists():
+        return {}
+    out: dict[str, dict] = {}
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        for cid, title, w_uris in con.execute(
+            "SELECT conversation_id, title, workspace_uris FROM conversation_summaries"
+        ):
+            proj = ""
+            if w_uris:
+                try:
+                    uris = json.loads(w_uris)
+                    if isinstance(uris, list) and uris:
+                        proj = uris[0]
+                except Exception:
+                    proj = str(w_uris)
+            out[cid] = {"title": title or cid[:8], "workspace": proj}
+        con.close()
+    except Exception:
+        pass
+    return out
+
+
+def collect_antigravity_for_machine(
+    ccbin: list[str],
+    machine: str,
+    home_root: pathlib.Path,
+    since: str | None,
+    aliases: dict[str, str],
+    pricing: dict,
+    resolver: OriginResolver,
+    host_online: bool,
+    daily_rows: list[dict],
+    session_rows: list[dict],
+    hourly_agg: dict,
+    unpriced: set[str],
+) -> bool:
+    ag_dir = home_root / ".gemini" / "antigravity-cli"
+    brain_dir = ag_dir / "brain"
+    if not brain_dir.is_dir():
+        return False
+
+    summaries = load_antigravity_summaries(ag_dir)
+    ag_workspaces = {m.get("workspace", "") for m in summaries.values() if m.get("workspace")}
+    resolver.resolve_batch(machine, ag_workspaces, host_online=host_online)
+    since_iso = f"{since[:4]}-{since[4:6]}-{since[6:8]}" if since and len(since) == 8 else since
+
+    # Optional: ask ccusage antigravity for any LiteLLM pricing it might know
+    ccusage_rates: dict[str, dict] = {}
+    if home_root == pathlib.Path.home():
+        args_since = ["--since", since] if since else []
+        cc_ag = run_ccusage(ccbin, ["antigravity", "daily", "--json"] + args_since)
+        for d in cc_ag.get("daily", []):
+            for mb in d.get("modelBreakdowns", []):
+                if not mb.get("missingPricing") and float(mb.get("cost", 0) or 0) > 0:
+                    ccusage_rates[mb["modelName"]] = mb
+
+    agg_daily: dict[tuple[str, str, str], dict] = defaultdict(
+        lambda: {"inp": 0, "out": 0, "cr": 0, "cw": 0, "cost": 0.0, "unpriced": False}
+    )
+    found = False
+
+    for conv_dir in sorted(brain_dir.iterdir()):
+        if not conv_dir.is_dir():
+            continue
+        tfile = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
+        if not tfile.exists():
+            continue
+        cid = conv_dir.name
+        meta = summaries.get(cid, {})
+        ws = meta.get("workspace", "")
+        proj = resolver.project_for_cwd(machine, ws) if ws else pretty_project("", aliases)
+        title = meta.get("title") or cid[:8]
+
+        s_inp = s_out = s_cr = s_cw = 0
+        s_cost = 0.0
+        s_unpriced = False
+        s_models: set[str] = set()
+        first_ts: datetime.datetime | None = None
+        last_ts: datetime.datetime | None = None
+
+        try:
+            with tfile.open("r", errors="ignore") as fh:
+                for line in fh:
+                    try:
+                        obj = json.loads(line)
+                    except Exception:
+                        continue
+                    if obj.get("type") != "PLANNER_RESPONSE":
+                        continue
+                    inp = int(obj.get("input_tokens") or 0)
+                    out = int(obj.get("output_tokens") or 0)
+                    cr = int(obj.get("cache_read_tokens") or 0)
+                    cw = int(obj.get("cache_creation_tokens") or 0)
+                    if inp + out + cr + cw == 0:
+                        continue
+                    dt = parse_iso_local(obj.get("created_at"))
+                    if dt is None:
+                        continue
+                    date_str = dt.strftime("%Y-%m-%d")
+                    if since_iso and date_str < since_iso:
+                        continue
+                    model = str(obj.get("model") or "gemini-unknown")
+                    c_override = custom_cost(model, inp, out, cr, cw, pricing)
+                    if c_override is not None:
+                        step_cost = c_override
+                        step_unpriced = False
+                    else:
+                        step_cost = 0.0
+                        step_unpriced = True
+                        unpriced.add(model)
+
+                    key = (date_str, proj, model)
+                    b = agg_daily[key]
+                    b["inp"] += inp
+                    b["out"] += out
+                    b["cr"] += cr
+                    b["cw"] += cw
+                    b["cost"] += step_cost
+                    b["unpriced"] = b["unpriced"] or step_unpriced
+
+                    hkey = (date_str, dt.weekday(), dt.hour, machine, "antigravity")
+                    hourly_agg[hkey]["tokens"] += inp + out + cr + cw
+                    hourly_agg[hkey]["events"] += 1
+                    hourly_agg[hkey]["cost"] += step_cost
+
+                    s_inp += inp
+                    s_out += out
+                    s_cr += cr
+                    s_cw += cw
+                    s_cost += step_cost
+                    s_unpriced = s_unpriced or step_unpriced
+                    s_models.add(model)
+                    if first_ts is None or dt < first_ts:
+                        first_ts = dt
+                    if last_ts is None or dt > last_ts:
+                        last_ts = dt
+                    found = True
+        except Exception:
+            continue
+
+        if s_inp + s_out + s_cr + s_cw > 0:
+            session_rows.append({
+                "id": cid,
+                "title": title,
+                "machine": machine,
+                "vendor": "antigravity",
+                "project": proj,
+                "firstActivity": first_ts.isoformat() if first_ts else "",
+                "lastActivity": last_ts.isoformat() if last_ts else "",
+                "cost": round(s_cost, 6),
+                "inputTokens": s_inp,
+                "outputTokens": s_out,
+                "cacheReadTokens": s_cr,
+                "cacheWriteTokens": s_cw,
+                "totalTokens": s_inp + s_out + s_cr + s_cw,
+                "models": sorted(s_models),
+                "unpriced": s_unpriced,
+            })
+
+    for (date_str, proj, model), b in sorted(agg_daily.items()):
+        daily_rows.append({
+            "date": date_str,
+            "machine": machine,
+            "vendor": "antigravity",
+            "project": proj,
+            "model": model,
+            "cost": round(b["cost"], 6),
+            "inputTokens": b["inp"],
+            "outputTokens": b["out"],
+            "cacheReadTokens": b["cr"],
+            "cacheWriteTokens": b["cw"],
+            "totalTokens": b["inp"] + b["out"] + b["cr"] + b["cw"],
+            "unpriced": b["unpriced"],
+        })
+    return found
+
+
+def collect_other_ccusage_vendors(
+    ccbin: list[str],
+    machine: str,
+    home_root: pathlib.Path,
+    since: str | None,
+    pricing: dict,
+    daily_rows: list[dict],
+    unpriced: set[str],
+    handled_vendors: set[str],
+) -> set[str]:
+    """Auto-discover ANY other coding agent CLI supported by ccusage (codex, gemini, opencode, copilot, cline, etc.)."""
+    args = ["daily", "--json", "--by-agent"]
+    if since:
+        args += ["--since", since]
+    fake_home = None if home_root == pathlib.Path.home() else home_root
+    res = run_ccusage(ccbin, args, fake_home=fake_home)
+    discovered: set[str] = set()
+    for day in res.get("daily", []):
+        date = day.get("period") or day.get("date")
+        if not date:
+            continue
+        for agent_block in day.get("agents", []):
+            vid = agent_block.get("agent")
+            if not vid or vid in handled_vendors or vid == "all":
+                continue
+            discovered.add(vid)
+            for mb in agent_block.get("modelBreakdowns", []):
+                model = mb.get("modelName", "unknown")
+                inp = int(mb.get("inputTokens", 0) or 0)
+                out = int(mb.get("outputTokens", 0) or 0)
+                cr = int(mb.get("cacheReadTokens", 0) or 0)
+                cw = int(mb.get("cacheCreationTokens", 0) or 0)
+                cost = float(mb.get("cost", 0) or 0)
+                missing = bool(mb.get("missingPricing", False))
+                if missing and cost == 0:
+                    override = custom_cost(model, inp, out, cr, cw, pricing)
+                    if override is not None:
+                        cost = override
+                        missing = False
+                    else:
+                        unpriced.add(model)
+                daily_rows.append({
+                    "date": date,
+                    "machine": machine,
+                    "vendor": vid,
+                    "project": f"({VENDOR_LABELS.get(vid, vid)})",
+                    "model": model,
+                    "cost": round(cost, 6),
+                    "inputTokens": inp,
+                    "outputTokens": out,
+                    "cacheReadTokens": cr,
+                    "cacheWriteTokens": cw,
+                    "totalTokens": inp + out + cr + cw,
+                    "unpriced": missing,
+                })
+    return discovered
+
+
+def main() -> None:
+    cfg = load_config()
+    aliases = cfg.get("projectAliases", {})
+    pricing = cfg.get("customPricing", {})
+    since = cfg.get("since")
+    if since:
+        since = str(since).replace("-", "")
+    local_name = os.uname().nodename if cfg.get("machines", {}).get("local", "auto") == "auto" else cfg["machines"]["local"]
+    remotes = cfg.get("machines", {}).get("remotes", [])
+
+    ccbin = resolve_ccusage_bin()
+    print(f"Using ccusage: {' '.join(ccbin)}")
+
+    sources: list[tuple[str, pathlib.Path]] = [(local_name, pathlib.Path.home())]
+    status: dict[str, dict] = {}
+
+    for host in remotes:
+        print(f"Syncing {host}...")
+        root, fresh, note = sync_remote_host(host)
+        if root is None:
+            status[host] = {"state": note, "fresh": False, "vendors": []}
+        else:
+            sources.append((host, root))
+            status[host] = {"state": note, "fresh": fresh, "vendors": []}
+
+    resolver = OriginResolver(local_name, aliases)
+    daily_rows: list[dict] = []
+    session_rows: list[dict] = []
+    hourly_agg: dict[tuple[str, int, int, str, str], dict] = defaultdict(
+        lambda: {"tokens": 0, "events": 0, "cost": 0.0}
+    )
+    unpriced: set[str] = set()
+    detected_vendors: set[str] = set()
+
+    for machine, home_root in sources:
+        print(f"Collecting {machine} from {home_root}...")
+        status.setdefault(machine, {"state": "ok", "fresh": True, "vendors": []})
+        host_online = bool(status[machine].get("fresh", True))
+        machine_vendors: list[str] = []
+        handled: set[str] = set()
+
+        if collect_claude_for_machine(
+            ccbin, machine, home_root, since, aliases, pricing,
+            resolver, host_online, daily_rows, session_rows, hourly_agg, unpriced,
+        ):
+            machine_vendors.append("claude")
+            handled.add("claude")
+            detected_vendors.add("claude")
+        if collect_antigravity_for_machine(
+            ccbin, machine, home_root, since, aliases, pricing,
+            resolver, host_online, daily_rows, session_rows, hourly_agg, unpriced,
+        ):
+            machine_vendors.append("antigravity")
+            handled.add("antigravity")
+            detected_vendors.add("antigravity")
+
+        other = collect_other_ccusage_vendors(ccbin, machine, home_root, since, pricing, daily_rows, unpriced, handled)
+        for v in sorted(other):
+            machine_vendors.append(v)
+            detected_vendors.add(v)
+
+        status[machine]["vendors"] = machine_vendors
+
+    resolver.save()
+
+    # Allocate daily cost proportionally into hourly buckets for richer hourly cost charts
+    cost_by_day_mv: dict[tuple[str, str, str], float] = defaultdict(float)
+    for r in daily_rows:
+        cost_by_day_mv[(r["date"], r["machine"], r["vendor"])] += r["cost"]
+    tok_by_day_mv: dict[tuple[str, str, str], int] = defaultdict(int)
+    for (d, _dow, _h, m, v), b in hourly_agg.items():
+        tok_by_day_mv[(d, m, v)] += b["tokens"]
+
+    hourly_rows = []
+    for (d, dow, h, m, v), b in sorted(hourly_agg.items()):
+        total_tok = tok_by_day_mv[(d, m, v)]
+        est_cost = b["cost"]
+        if est_cost == 0 and total_tok > 0 and cost_by_day_mv[(d, m, v)] > 0:
+            est_cost = cost_by_day_mv[(d, m, v)] * (b["tokens"] / total_tok)
+        hourly_rows.append({
+            "date": d,
+            "dow": dow,
+            "hour": h,
+            "machine": m,
+            "vendor": v,
+            "cost": round(est_cost, 6),
+            "tokens": b["tokens"],
+            "events": b["events"],
+        })
+
+    all_vendor_ids = sorted(detected_vendors | set(cfg.get("vendors", {}).keys()))
+    vendors_list = []
+    for vid in all_vendor_ids:
+        vm = vendor_meta(vid, cfg)
+        vm["detected"] = vid in detected_vendors
+        if vm["detected"] or vm["enabled"]:
+            vendors_list.append(vm)
+
+    # Sort daily rows & sessions
+    daily_rows.sort(key=lambda r: (r["date"], r["vendor"], r["machine"], r["project"], r["model"]))
+    session_rows.sort(key=lambda s: (s["cost"], s["totalTokens"]), reverse=True)
+
+    payload = {
+        "generated": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "timezone": str(LOCAL_TZ),
+        "status": status,
+        "machines": sorted({m for m, _ in sources} | set(status.keys())),
+        "vendors": vendors_list,
+        "projectOrigins": resolver.origins_by_project,
+        "projectWorktrees": {k: sorted(v) for k, v in sorted(resolver.worktrees_by_project.items())},
+        "daily": daily_rows,
+        "sessions": session_rows[:500],
+        "hourly": hourly_rows,
+        "unpricedModels": sorted(unpriced),
+        "customPricing": pricing,
+    }
+
+    encoded = json.dumps(payload, separators=(",", ":"))
+    PUBLIC_DATA.parent.mkdir(parents=True, exist_ok=True)
+    PUBLIC_DATA.write_text(encoded)
+    if DIST_DATA.parent.is_dir():
+        DIST_DATA.write_text(encoded)
+
+    # Keep lightweight legacy summary comment optional
+    total_cost = sum(r["cost"] for r in daily_rows)
+    total_tokens = sum(r["totalTokens"] for r in daily_rows)
+    print(
+        f"Done: {len(daily_rows)} daily rows, {len(session_rows)} sessions, "
+        f"{len(hourly_rows)} hourly buckets, vendors={sorted(detected_vendors)}, "
+        f"total=${total_cost:.2f}, tokens={total_tokens:,}, unpriced={sorted(unpriced)}"
+    )
+    print(f"Status: {status}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,42 @@
+# Stage 1: Build React dashboard and grab the static ccusage binary (no Node in final image)
+FROM node:22-slim AS builder
+WORKDIR /build
+
+COPY package.json package-lock.json ./
+RUN npm ci
+
+COPY index.html tsconfig.json vite.config.ts ./
+COPY src ./src
+RUN npm run build
+
+# Fetch standalone ccusage static binary for the current architecture
+RUN npm install --prefix /tmp/ccu --no-save ccusage@latest \
+    && cp /tmp/ccu/node_modules/@ccusage/ccusage-linux-*/bin/ccusage /tmp/ccusage-bin \
+    && chmod +x /tmp/ccusage-bin
+
+# Stage 2: Minimal runtime (Python stdlib + openssh-client + git + static ccusage binary)
+FROM python:3.12-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssh-client git ca-certificates tzdata \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY --from=builder /tmp/ccusage-bin /usr/local/bin/ccusage
+COPY --from=builder /build/dist ./dist
+COPY collect.py server.py config.json ./
+
+ENV BIND_HOST=127.0.0.1 \
+    PORT=8791 \
+    CACHE_DIR=/app/cache \
+    PUBLIC_DATA_PATH=/app/data/data.json \
+    DIST_DATA_PATH=/app/data/data.json \
+    CONFIG_PATH=/app/config.json \
+    REFRESH_HOUR=6 \
+    REFRESH_ON_START=true \
+    CCUSAGE_TELEMETRY_DISABLED=1
+
+EXPOSE 8791
+VOLUME ["/app/cache", "/app/data"]
+
+CMD ["python3", "/app/server.py"]

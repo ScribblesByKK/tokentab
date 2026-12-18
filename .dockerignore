@@ -1,0 +1,9 @@
+.git
+node_modules
+dist
+cache
+data
+data.js
+public/data.json
+*.log
+.env

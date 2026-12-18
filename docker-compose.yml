@@ -1,0 +1,32 @@
+services:
+  agent-spending:
+    image: ghcr.io/scribblesbykk/agent-spending:latest
+    container_name: agent-spending
+    # Host network so Tailscale MagicDNS (*.ts.net) and 127.0.0.1:8791 work identically
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Kolkata
+      - HOME=/home/user
+      - BIND_HOST=127.0.0.1
+      - PORT=8791
+      - REFRESH_HOUR=6
+      - REFRESH_ON_START=true
+      - CONFIG_PATH=/app/config.json
+      - CACHE_DIR=/app/cache
+      - PUBLIC_DATA_PATH=/app/data/data.json
+      - DIST_DATA_PATH=/app/data/data.json
+    volumes:
+      # Config & persistent outputs
+      - ./config.json:/app/config.json:ro
+      - ./cache:/app/cache
+      - ./data:/app/data
+      # Read-only SSH config/keys for pull sync (uses host SSH config & Tailscale hosts)
+      - ${HOME}/.ssh:/home/user/.ssh:ro
+      # Read-only local agent logs (same path as host so git origin resolution matches cwd paths)
+      - ${HOME}/.claude/projects:/home/user/.claude/projects:ro
+      - ${HOME}/.gemini/antigravity-cli:/home/user/.gemini/antigravity-cli:ro
+      # Optional: mount workspace/services read-only if you want local git origin URL lookups inside container
+      - ${HOME}/workspace:/home/user/workspace:ro
+      - ${HOME}/herdr_experiments:/home/user/herdr_experiments:ro
+      - ${HOME}/services:/home/user/services:ro
