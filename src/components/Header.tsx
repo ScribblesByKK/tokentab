@@ -148,10 +148,12 @@ export function Header({
             disabled={refreshing}
             title={refreshNote || 'Sync all machines now (runs collect.py) and reload data'}
             aria-label="Sync and reload data"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 transition cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 transition cursor-pointer disabled:opacity-75 disabled:cursor-wait max-w-[260px]"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-amber-500' : ''}`} />
-            <span className="hidden md:inline">{refreshing ? 'Syncing…' : 'Sync'}</span>
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${refreshing ? 'animate-spin text-amber-500' : ''}`} />
+            <span className="hidden md:inline truncate">
+              {refreshing ? (refreshNote || 'Syncing…') : 'Sync'}
+            </span>
           </button>
           <button
             onClick={onExportCsv}

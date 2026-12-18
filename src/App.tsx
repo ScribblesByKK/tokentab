@@ -141,14 +141,38 @@ export default function App() {
     }
   }, [])
 
+  const pollSyncUntilDone = useCallback(async () => {
+    for (let i = 0; i < 180; i++) {
+      await new Promise(r => setTimeout(r, 1200))
+      const stRes = await fetch('./api/status', { cache: 'no-store' })
+      if (!stRes.ok) break
+      const st = await stRes.json()
+      if (st.running) {
+        const secs = st.lastStarted
+          ? Math.max(0, Math.floor((Date.now() - new Date(st.lastStarted).getTime()) / 1000))
+          : 0
+        const msg = st.progress ? st.progress.replace(/\.\.\.$/, '') : 'Syncing'
+        setRefreshNote(`${msg} (${secs}s)`)
+        continue
+      }
+      await fetchData(true)
+      if (st.lastExitCode === 0) {
+        setRefreshNote(st.lastSummary || 'Sync complete')
+      } else {
+        setRefreshNote(`Sync failed (${st.lastExitCode}): ${st.lastError || 'check logs'}`)
+      }
+      return
+    }
+    setRefreshNote('Sync still running in background — reload shortly.')
+  }, [fetchData])
+
   const triggerSync = useCallback(async () => {
     if (refreshing) return
     setRefreshing(true)
-    setRefreshNote('Starting sync across hosts…')
+    setRefreshNote('Starting sync…')
     try {
       const startRes = await fetch('./api/refresh', { method: 'POST' })
       if (startRes.status === 404 || startRes.status === 405) {
-        // Fallback when served statically without server.py
         await fetchData(true)
         setRefreshNote('Reloaded data.json')
         return
@@ -156,34 +180,29 @@ export default function App() {
       if (!startRes.ok && startRes.status !== 409) {
         throw new Error(`HTTP ${startRes.status}`)
       }
-      // Poll /api/status until collect.py completes
-      for (let i = 0; i < 180; i++) {
-        await new Promise(r => setTimeout(r, 1500))
-        const stRes = await fetch('./api/status', { cache: 'no-store' })
-        if (!stRes.ok) break
-        const st = await stRes.json()
-        if (!st.running) {
-          await fetchData(true)
-          if (st.lastExitCode === 0) {
-            setRefreshNote(st.lastSummary || 'Sync complete')
-          } else {
-            setRefreshNote(`Sync failed (${st.lastExitCode}): ${st.lastError || 'check logs'}`)
-          }
-          return
-        }
-      }
-      setRefreshNote('Sync still running in background — reload shortly.')
+      await pollSyncUntilDone()
     } catch (e) {
       setRefreshNote(`Sync error: ${e instanceof Error ? e.message : String(e)}`)
       await fetchData(true)
     } finally {
       setRefreshing(false)
     }
-  }, [refreshing, fetchData])
+  }, [refreshing, fetchData, pollSyncUntilDone])
 
+  // Resume live progress indicator if page is reloaded mid-sync
   useEffect(() => {
     fetchData()
-  }, [fetchData])
+    fetch('./api/status', { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(st => {
+        if (st?.running) {
+          setRefreshing(true)
+          setRefreshNote(st.progress || 'Syncing…')
+          pollSyncUntilDone().finally(() => setRefreshing(false))
+        }
+      })
+      .catch(() => {})
+  }, [fetchData, pollSyncUntilDone])
 
   const handleOverridesChange = (next: UserOverrides) => {
     setOverrides(next)

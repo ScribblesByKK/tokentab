@@ -14,6 +14,7 @@ import subprocess
 import sys
 import urllib.parse
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
 CACHE = pathlib.Path(os.environ.get("CACHE_DIR", str(HERE / "cache")))
@@ -1076,14 +1077,16 @@ def main() -> None:
     sources: list[tuple[str, pathlib.Path]] = [(local_name, pathlib.Path.home())]
     status: dict[str, dict] = {}
 
-    for host in remotes:
-        print(f"Syncing {host}...")
-        root, fresh, note = sync_remote_host(host)
-        if root is None:
-            status[host] = {"state": note, "fresh": False, "vendors": []}
-        else:
-            sources.append((host, root))
-            status[host] = {"state": note, "fresh": fresh, "vendors": []}
+    if remotes:
+        print(f"Syncing {len(remotes)} remote host(s) in parallel...")
+        with ThreadPoolExecutor(max_workers=min(6, len(remotes))) as ex:
+            results = list(ex.map(lambda h: (h, *sync_remote_host(h)), remotes))
+        for host, root, fresh, note in results:
+            if root is None:
+                status[host] = {"state": note, "fresh": False, "vendors": []}
+            else:
+                sources.append((host, root))
+                status[host] = {"state": note, "fresh": fresh, "vendors": []}
 
     resolver = OriginResolver(local_name, aliases)
     daily_rows: list[dict] = []

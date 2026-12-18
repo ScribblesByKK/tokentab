@@ -26,6 +26,7 @@ _state = {
     "lastStarted": None,
     "lastFinished": None,
     "lastExitCode": None,
+    "progress": "",
     "lastSummary": "",
     "lastError": "",
 }
@@ -147,29 +148,43 @@ def _now_iso() -> str:
 
 def _run_collect() -> None:
     try:
-        env = dict(os.environ)
+        env = dict(os.environ, PYTHONUNBUFFERED="1")
         node_bin = pathlib.Path.home() / ".local/share/mise/installs/node/lts/bin"
         if node_bin.is_dir():
             env["PATH"] = f"{node_bin}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
-        r = subprocess.run(
-            [sys.executable, str(COLLECT_PY)],
+        proc = subprocess.Popen(
+            [sys.executable, "-u", str(COLLECT_PY)],
             cwd=str(HERE),
             env=env,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=600,
+            bufsize=1,
         )
-        lines = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+        lines: list[str] = []
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            ln = raw_line.strip()
+            if not ln:
+                continue
+            lines.append(ln)
+            if not ln.startswith("Using ccusage:"):
+                with _lock:
+                    _state["progress"] = ln[:120]
+        stderr_out = proc.stderr.read() if proc.stderr is not None else ""
+        rc = proc.wait(timeout=600)
         summary = next((ln for ln in reversed(lines) if ln.startswith("Done:")), lines[-1] if lines else "")
         with _lock:
             _state["running"] = False
+            _state["progress"] = ""
             _state["lastFinished"] = _now_iso()
-            _state["lastExitCode"] = r.returncode
+            _state["lastExitCode"] = rc
             _state["lastSummary"] = summary
-            _state["lastError"] = (r.stderr.strip()[-500:] if r.returncode != 0 else "")
+            _state["lastError"] = (stderr_out.strip()[-500:] if rc != 0 else "")
     except Exception as e:
         with _lock:
             _state["running"] = False
+            _state["progress"] = ""
             _state["lastFinished"] = _now_iso()
             _state["lastExitCode"] = -1
             _state["lastError"] = str(e)
@@ -180,6 +195,7 @@ def _start_refresh() -> tuple[bool, dict]:
         if _state["running"]:
             return False, dict(_state)
         _state["running"] = True
+        _state["progress"] = "Starting sync…"
         _state["lastStarted"] = _now_iso()
         _state["lastError"] = ""
         snapshot = dict(_state)
