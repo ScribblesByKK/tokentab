@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -828,11 +829,28 @@ def load_antigravity_summaries(ag_dir: pathlib.Path) -> dict[str, dict]:
     if not db.exists():
         return {}
     out: dict[str, dict] = {}
+    con = None
     try:
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        for cid, title, w_uris in con.execute(
-            "SELECT conversation_id, title, workspace_uris FROM conversation_summaries"
-        ):
+        # Copy DB (+ optional WAL/SHM sidecars) to a temp dir so WAL-mode SQLite
+        # works reliably even when ag_dir is a read-only bind mount (e.g. Docker :ro)
+        # and avoids holding locks on the live database.
+        with tempfile.TemporaryDirectory() as td:
+            dst = pathlib.Path(td) / db.name
+            shutil.copy2(db, dst)
+            for suffix in ("-wal", "-shm"):
+                src = ag_dir / (db.name + suffix)
+                if src.exists():
+                    try:
+                        shutil.copy2(src, pathlib.Path(td) / (db.name + suffix))
+                    except FileNotFoundError:
+                        pass
+            con = sqlite3.connect(str(dst))
+            rows = con.execute(
+                "SELECT conversation_id, title, workspace_uris FROM conversation_summaries"
+            ).fetchall()
+            con.close()
+            con = None
+        for cid, title, w_uris in rows:
             proj = ""
             if w_uris:
                 try:
@@ -842,9 +860,11 @@ def load_antigravity_summaries(ag_dir: pathlib.Path) -> dict[str, dict]:
                 except Exception:
                     proj = str(w_uris)
             out[cid] = {"title": title or cid[:8], "workspace": proj}
-        con.close()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"  [warn] failed to read {db}: {e}", file=sys.stderr)
+    finally:
+        if con is not None:
+            con.close()
     return out
 
 

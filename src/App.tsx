@@ -323,14 +323,14 @@ export default function App() {
   }, [derived, range, matchesDims])
 
   const filteredHourly = useMemo(() => {
-    if (!payload) return []
-    return payload.hourly.filter(h => {
+    if (!derived) return []
+    return derived.hourly.filter(h => {
       if (h.date < range.start || h.date > range.end) return false
       if (selectedVendors.length > 0 && !selectedVendors.includes(h.vendor)) return false
       if (selectedMachine && h.machine !== selectedMachine) return false
       return true
     })
-  }, [payload, range, selectedVendors, selectedMachine])
+  }, [derived, range, selectedVendors, selectedMachine])
 
   const activeVendors = useMemo(() => {
     if (!derived) return []

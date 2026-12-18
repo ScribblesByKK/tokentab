@@ -1,4 +1,4 @@
-import type { DailyRow, ModelRate, SessionRow, SpendPayload, UserOverrides, VendorMeta } from '../types'
+import type { DailyRow, HourlyRow, ModelRate, SessionRow, SpendPayload, UserOverrides, VendorMeta } from '../types'
 
 const STORAGE_KEY = 'agent_spending_overrides_v1'
 
@@ -59,6 +59,7 @@ export function applyOverrides(payload: SpendPayload, overrides: UserOverrides):
   vendorMap: Map<string, VendorMeta>
   daily: DailyRow[]
   sessions: SessionRow[]
+  hourly: HourlyRow[]
   unpricedModels: string[]
 } {
   const vendors = payload.vendors.map(v => {
@@ -100,7 +101,43 @@ export function applyOverrides(payload: SpendPayload, overrides: UserOverrides):
     return s
   })
 
-  return { vendors, vendorMap, daily, sessions, unpricedModels: Array.from(unpriced).sort() }
+  const origCostByDmv = new Map<string, number>()
+  const newCostByDmv = new Map<string, number>()
+  for (let i = 0; i < payload.daily.length; i++) {
+    const orig = payload.daily[i]
+    const updated = daily[i]
+    const key = `${orig.date}\0${orig.machine}\0${orig.vendor}`
+    origCostByDmv.set(key, (origCostByDmv.get(key) ?? 0) + orig.cost)
+    newCostByDmv.set(key, (newCostByDmv.get(key) ?? 0) + updated.cost)
+  }
+
+  const tokByDmv = new Map<string, number>()
+  const origHourlyCostByDmv = new Map<string, number>()
+  for (const h of payload.hourly) {
+    const key = `${h.date}\0${h.machine}\0${h.vendor}`
+    tokByDmv.set(key, (tokByDmv.get(key) ?? 0) + h.tokens)
+    origHourlyCostByDmv.set(key, (origHourlyCostByDmv.get(key) ?? 0) + h.cost)
+  }
+
+  const hourly = payload.hourly.map(h => {
+    const key = `${h.date}\0${h.machine}\0${h.vendor}`
+    const origCost = origCostByDmv.get(key) ?? 0
+    const newCost = newCostByDmv.get(key) ?? origCost
+    if (Math.abs(newCost - origCost) <= 1e-9) return h
+    const totalTok = tokByDmv.get(key) ?? 0
+    const origHourlyCost = origHourlyCostByDmv.get(key) ?? 0
+    let estCost = h.cost
+    if (origCost === 0 && totalTok > 0) {
+      estCost = newCost * (h.tokens / totalTok)
+    } else if (origHourlyCost > 0) {
+      estCost = h.cost * (newCost / origHourlyCost)
+    } else if (totalTok > 0) {
+      estCost = newCost * (h.tokens / totalTok)
+    }
+    return { ...h, cost: estCost }
+  })
+
+  return { vendors, vendorMap, daily, sessions, hourly, unpricedModels: Array.from(unpriced).sort() }
 }
 
 const FALLBACK_COLORS = [
