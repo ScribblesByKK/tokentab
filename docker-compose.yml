@@ -2,6 +2,8 @@ services:
   agent-spending:
     image: ghcr.io/scribblesbykk/agent-spending:latest
     container_name: agent-spending
+    # Run as host UID/GID so mounted ~/.ssh, cache/, and data/ permissions match cleanly
+    user: "1000:1000"
     # Host network so Tailscale MagicDNS (*.ts.net) and 127.0.0.1:8791 work identically
     network_mode: host
     restart: unless-stopped
@@ -21,7 +23,9 @@ services:
       - ./config.json:/app/config.json:ro
       - ./cache:/app/cache
       - ./data:/app/data
-      # Read-only SSH config/keys for pull sync (uses host SSH config & Tailscale hosts)
+      # Read-only SSH config/keys + passwd/group for non-root OpenSSH UPG checks
+      - /etc/passwd:/etc/passwd:ro
+      - /etc/group:/etc/group:ro
       - ${HOME}/.ssh:/home/user/.ssh:ro
       # Read-only local agent logs (same path as host so git origin resolution matches cwd paths)
       - ${HOME}/.claude/projects:/home/user/.claude/projects:ro
