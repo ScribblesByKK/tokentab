@@ -22,6 +22,7 @@ export interface MachineStatus {
   state: string
   fresh: boolean
   vendors: string[]
+  warnings?: string[]
 }
 
 export interface DailyRow {
@@ -75,6 +76,7 @@ export interface SpendPayload {
   generated: string
   timezone: string
   status: Record<string, MachineStatus>
+  warnings?: string[]
   machines: string[]
   vendors: VendorMeta[]
   projectOrigins?: Record<string, string>

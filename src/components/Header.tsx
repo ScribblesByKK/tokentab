@@ -7,6 +7,7 @@ interface HeaderProps {
   generated: string
   timezone: string
   status: Record<string, MachineStatus>
+  warnings?: string[]
   vendorMap: Map<string, VendorMeta>
   dark: boolean
   onToggleDark: () => void
@@ -23,6 +24,7 @@ export function Header({
   generated,
   timezone,
   status,
+  warnings = [],
   vendorMap,
   dark,
   onToggleDark,
@@ -39,7 +41,8 @@ export function Header({
 
   const entries = Object.entries(status)
   const okCount = entries.filter(([, s]) => s.state === 'ok').length
-  const hasIssue = okCount < entries.length
+  const warningCount = warnings.length || entries.reduce((sum, [, s]) => sum + (s.warnings?.length ?? 0), 0)
+  const hasIssue = okCount < entries.length || warningCount > 0
 
   useEffect(() => {
     if (!hostOpen) return
@@ -85,13 +88,14 @@ export function Header({
                 )}
                 <span className="hidden sm:inline font-medium">
                   {okCount}/{entries.length} hosts
+                  {warningCount > 0 ? ` · ${warningCount} warn` : ''}
                 </span>
                 <span className="text-stone-400">·</span>
                 <span className="text-stone-500 dark:text-stone-400">{relativeTime(generated)}</span>
               </button>
 
               {hostOpen && (
-                <div className="absolute left-0 mt-2 w-72 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 shadow-2xl p-3 z-50 text-xs">
+                <div className="absolute left-0 mt-2 w-80 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 shadow-2xl p-3 z-50 text-xs">
                   <div className="flex items-center justify-between pb-2 mb-2 border-b border-stone-100 dark:border-stone-800">
                     <span className="inline-flex items-center gap-1.5 font-semibold">
                       <Server className="w-3.5 h-3.5 text-stone-400" />
@@ -110,6 +114,11 @@ export function Header({
                               {machine}
                             </div>
                             {!ok && <div className="text-[10px] text-amber-600 dark:text-amber-400 pl-3">{info.state}</div>}
+                            {(info.warnings ?? []).map((w, idx) => (
+                              <div key={idx} className="text-[10px] text-amber-600 dark:text-amber-400 pl-3 leading-snug">
+                                {w}
+                              </div>
+                            ))}
                           </div>
                           <div className="flex items-center gap-1 flex-wrap justify-end">
                             {info.vendors.length === 0 ? (

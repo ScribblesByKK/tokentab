@@ -27,13 +27,16 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Type-check & build frontend
+      - name: Type-check, test & build frontend
         run: |
           npm ci
+          npm test
           npm run build
 
-      - name: Syntax-check Python collector & server
-        run: python3 -m py_compile collect.py server.py
+      - name: Syntax-check & test Python collector & server
+        run: |
+          python3 -m py_compile collect.py server.py
+          python3 -m unittest discover -s tests -v
 
   docker:
     needs: verify

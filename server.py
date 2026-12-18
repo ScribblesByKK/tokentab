@@ -33,6 +33,76 @@ _state = {
 
 
 CONFIG_FILE = pathlib.Path(os.environ.get("CONFIG_PATH", str(HERE / "config.json")))
+OVERRIDES_FILE = pathlib.Path(os.environ.get("OVERRIDES_PATH", str(DATA_FILE.parent / "overrides.json")))
+
+
+def _empty_overrides() -> dict:
+    return {"vendorOverrides": {}, "modelRates": {}}
+
+
+def _validate_overrides(raw: object) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    v_ov = raw.get("vendorOverrides", {})
+    m_rates = raw.get("modelRates", {})
+    if not isinstance(v_ov, dict) or not isinstance(m_rates, dict):
+        return None
+    clean_vendors: dict[str, dict] = {}
+    for vid, patch in v_ov.items():
+        if not isinstance(vid, str) or not isinstance(patch, dict):
+            return None
+        entry: dict = {}
+        if "plan" in patch:
+            entry["plan"] = str(patch["plan"])
+        if "billing" in patch:
+            if patch["billing"] not in ("subscription", "payg"):
+                return None
+            entry["billing"] = patch["billing"]
+        if "monthlyFee" in patch:
+            try:
+                fee = float(patch["monthlyFee"])
+            except (TypeError, ValueError):
+                return None
+            if fee < 0 or not (fee == fee):
+                return None
+            entry["monthlyFee"] = fee
+        clean_vendors[vid] = entry
+    clean_rates: dict[str, dict] = {}
+    for model, rate in m_rates.items():
+        if not isinstance(model, str) or not isinstance(rate, dict):
+            return None
+        entry = {}
+        for field in ("input", "output", "cacheRead", "cacheWrite"):
+            try:
+                val = float(rate.get(field, 0) or 0)
+            except (TypeError, ValueError):
+                return None
+            if val < 0 or not (val == val):
+                return None
+            entry[field] = val
+        clean_rates[model] = entry
+    return {"vendorOverrides": clean_vendors, "modelRates": clean_rates}
+
+
+def _read_overrides() -> dict:
+    if not OVERRIDES_FILE.exists():
+        return _empty_overrides()
+    try:
+        raw = json.loads(OVERRIDES_FILE.read_text())
+        validated = _validate_overrides(raw)
+        if validated is not None:
+            return validated
+        print(f"  [warn] invalid overrides schema in {OVERRIDES_FILE}", file=sys.stderr)
+    except Exception as e:
+        print(f"  [warn] failed to read overrides {OVERRIDES_FILE}: {e}", file=sys.stderr)
+    return _empty_overrides()
+
+
+def _write_overrides(overrides: dict) -> None:
+    OVERRIDES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = OVERRIDES_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(overrides, indent=2, sort_keys=True))
+    tmp.replace(OVERRIDES_FILE)
 
 DISCOVER_SPECS = [
     ("claude", ".claude/projects"),
@@ -61,8 +131,8 @@ def _parse_ssh_config_hosts() -> list[str]:
                 if "*" in token or "?" in token or token.endswith("-wake"):
                     continue
                 hosts.add(token)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"  [warn] failed to read ssh config {cfg}: {e}", file=sys.stderr)
     return sorted(hosts)
 
 
@@ -124,8 +194,8 @@ def discover_hosts_and_vendors() -> dict:
             if cfg.get("machines", {}).get("local", "auto") != "auto":
                 local_name = cfg["machines"]["local"]
             configured_remotes = list(cfg.get("machines", {}).get("remotes", []))
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"  [warn] failed to read config {CONFIG_FILE}: {e}", file=sys.stderr)
     ssh_hosts = [h for h in _parse_ssh_config_hosts() if h != local_name]
     all_remotes = sorted(set(configured_remotes) | set(ssh_hosts))
     results = [_probe_host_vendors(local_name, is_local=True)]
@@ -244,6 +314,9 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
         if route == "/api/discover":
             self._send_json(200, discover_hosts_and_vendors())
             return
+        if route == "/api/overrides":
+            self._send_json(200, _read_overrides())
+            return
         if route == "/data.json":
             if not DATA_FILE.exists():
                 self._send_json(404, {"error": "data.json not generated yet"})
@@ -263,6 +336,39 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
         if route == "/api/refresh":
             started, snapshot = _start_refresh()
             self._send_json(202 if started else 409, snapshot)
+            return
+        if route == "/api/overrides":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 256_000:
+                    self._send_json(400, {"error": "invalid request body size"})
+                    return
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except Exception as e:
+                self._send_json(400, {"error": f"invalid JSON: {e}"})
+                return
+            validated = _validate_overrides(body)
+            if validated is None:
+                self._send_json(400, {"error": "invalid overrides payload"})
+                return
+            try:
+                _write_overrides(validated)
+            except Exception as e:
+                self._send_json(500, {"error": f"failed to write overrides: {e}"})
+                return
+            self._send_json(200, validated)
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def do_DELETE(self) -> None:
+        route = self.path.split("?", 1)[0]
+        if route == "/api/overrides":
+            try:
+                OVERRIDES_FILE.unlink(missing_ok=True)
+            except Exception as e:
+                self._send_json(500, {"error": f"failed to delete overrides: {e}"})
+                return
+            self._send_json(200, _empty_overrides())
             return
         self._send_json(404, {"error": "not found"})
 

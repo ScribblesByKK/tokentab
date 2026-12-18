@@ -88,7 +88,7 @@ export function SettingsDrawer({
         <div className="px-5 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between">
           <div>
             <h2 className="text-base font-semibold">Plans & Custom Pricing</h2>
-            <p className="text-xs text-stone-500 dark:text-stone-400">Changes apply live and save in browser</p>
+            <p className="text-xs text-stone-500 dark:text-stone-400">Changes apply live and save to server (with browser cache)</p>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer">
             <X className="w-4 h-4" />

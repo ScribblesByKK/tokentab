@@ -23,6 +23,7 @@ ORIGINS_CACHE_PATH = CACHE / "origins.json"
 CONFIG_PATH = pathlib.Path(os.environ.get("CONFIG_PATH", str(HERE / "config.json")))
 PUBLIC_DATA = pathlib.Path(os.environ.get("PUBLIC_DATA_PATH", str(HERE / "public" / "data.json")))
 DIST_DATA = pathlib.Path(os.environ.get("DIST_DATA_PATH", str(HERE / "dist" / "data.json")))
+OVERRIDES_PATH = pathlib.Path(os.environ.get("OVERRIDES_PATH", str(PUBLIC_DATA.parent / "overrides.json")))
 LEGACY_DATA_JS = HERE / "data.js"
 
 FALLBACK_PALETTE = [
@@ -57,7 +58,7 @@ VENDOR_LABELS = {
 REMOTE_VENDOR_SPECS = [
     {"vendor": "claude", "remote_rel": ".claude/projects", "local_rel": ".claude/projects", "is_dir": True},
     {"vendor": "antigravity", "remote_rel": ".gemini/antigravity-cli/brain", "local_rel": ".gemini/antigravity-cli/brain", "is_dir": True},
-    {"vendor": "antigravity", "remote_rel": ".gemini/antigravity-cli/conversation_summaries.db", "local_rel": ".gemini/antigravity-cli/conversation_summaries.db", "is_dir": False},
+    {"vendor": "antigravity", "remote_rel": ".gemini/antigravity-cli/conversation_summaries.db", "local_rel": ".gemini/antigravity-cli/conversation_summaries.db", "is_dir": False, "sidecars": ["-wal", "-shm"]},
     {"vendor": "codex", "remote_rel": ".codex/sessions", "local_rel": ".codex/sessions", "is_dir": True},
     {"vendor": "gemini", "remote_rel": ".gemini/tmp", "local_rel": ".gemini/tmp", "is_dir": True},
     {"vendor": "opencode", "remote_rel": ".local/share/opencode", "local_rel": ".local/share/opencode", "is_dir": True},
@@ -66,16 +67,56 @@ REMOTE_VENDOR_SPECS = [
 LOCAL_TZ = datetime.datetime.now().astimezone().tzinfo
 
 
+def load_overrides(path: pathlib.Path | None = None) -> dict:
+    p = path if path is not None else OVERRIDES_PATH
+    if not p.exists():
+        return {"vendorOverrides": {}, "modelRates": {}}
+    try:
+        raw = json.loads(p.read_text())
+        if isinstance(raw, dict):
+            return {
+                "vendorOverrides": raw.get("vendorOverrides", {}) if isinstance(raw.get("vendorOverrides"), dict) else {},
+                "modelRates": raw.get("modelRates", {}) if isinstance(raw.get("modelRates"), dict) else {},
+            }
+    except Exception as e:
+        print(f"  [warn] failed to load overrides {p}: {e}", file=sys.stderr)
+    return {"vendorOverrides": {}, "modelRates": {}}
+
+
+def merge_config_with_overrides(cfg: dict, overrides: dict) -> dict:
+    merged = json.loads(json.dumps(cfg))
+    v_ov = overrides.get("vendorOverrides", {}) if isinstance(overrides, dict) else {}
+    if isinstance(v_ov, dict):
+        vendors = merged.setdefault("vendors", {})
+        for vid, patch in v_ov.items():
+            if not isinstance(patch, dict):
+                continue
+            target = vendors.setdefault(vid, {})
+            for field in ("plan", "monthlyFee", "billing"):
+                if field in patch:
+                    target[field] = patch[field]
+    m_rates = overrides.get("modelRates", {}) if isinstance(overrides, dict) else {}
+    if isinstance(m_rates, dict) and m_rates:
+        cp = merged.setdefault("customPricing", {})
+        models = cp.setdefault("models", {})
+        for model, rate in m_rates.items():
+            if isinstance(rate, dict):
+                models[model] = rate
+    return merged
+
+
 def load_config() -> dict:
     if CONFIG_PATH.exists():
-        return json.loads(CONFIG_PATH.read_text())
-    return {
-        "machines": {"local": "auto", "remotes": ["work-laptop", "gaming-pc"]},
-        "vendors": {},
-        "customPricing": {"models": {}},
-        "since": None,
-        "projectAliases": {},
-    }
+        cfg = json.loads(CONFIG_PATH.read_text())
+    else:
+        cfg = {
+            "machines": {"local": "auto", "remotes": ["work-laptop", "gaming-pc"]},
+            "vendors": {},
+            "customPricing": {"models": {}},
+            "since": None,
+            "projectAliases": {},
+        }
+    return merge_config_with_overrides(cfg, load_overrides())
 
 
 def vendor_meta(vid: str, cfg: dict) -> dict:
@@ -215,7 +256,8 @@ class OriginResolver:
                     self.common_dirs = raw.get("commonDirs", {})
                 else:
                     self.cache = raw
-            except Exception:
+            except Exception as e:
+                print(f"  [warn] failed to read {ORIGINS_CACHE_PATH}: {e}", file=sys.stderr)
                 self.cache = {}
 
     def _key(self, machine: str, cwd: str) -> str:
@@ -473,9 +515,18 @@ def run_ccusage(ccbin: list[str], args: list[str], fake_home: pathlib.Path | Non
         return {}
 
 
+def _all_remote_rels() -> list[str]:
+    rels: list[str] = []
+    for s in REMOTE_VENDOR_SPECS:
+        rels.append(s["remote_rel"])
+        for suffix in s.get("sidecars", ()):
+            rels.append(s["remote_rel"] + suffix)
+    return rels
+
+
 def probe_remote_paths(host: str) -> tuple[bool, list[str]]:
     """Return (reachable, list of remote_rel paths that exist on host)."""
-    rels = [s["remote_rel"] for s in REMOTE_VENDOR_SPECS]
+    rels = _all_remote_rels()
     ps_list = ",".join("'" + r.replace("/", "\\") + "'" for r in rels)
     ps_cmd = (
         f"foreach ($d in @({ps_list})) {{ "
@@ -510,9 +561,10 @@ def probe_remote_paths(host: str) -> tuple[bool, list[str]]:
     return False, []
 
 
-def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str]:
-    """Mirror safe vendor dirs from host into cache/<host>. Returns (root, fresh, note)."""
+def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[str]]:
+    """Mirror safe vendor dirs from host into cache/<host>. Returns (root, fresh, note, warnings)."""
     dest = CACHE / host
+    warnings: list[str] = []
     # Migrate legacy cache/<host>/projects layout into cache/<host>/.claude/projects if needed
     legacy_projects = dest / "projects"
     new_claude_projects = dest / ".claude" / "projects"
@@ -523,8 +575,10 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str]:
     reachable, found = probe_remote_paths(host)
     if not reachable:
         if dest.exists() and any(dest.iterdir()):
-            return dest, False, "unreachable, using cached copy"
-        return None, False, "unreachable, no cached copy"
+            warnings.append("host unreachable; using cached copy")
+            return dest, False, "unreachable, using cached copy", warnings
+        warnings.append("host unreachable; no cached copy available")
+        return None, False, "unreachable, no cached copy", warnings
 
     synced_any = False
     for spec in REMOTE_VENDOR_SPECS:
@@ -545,8 +599,10 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str]:
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
             ok = r.returncode == 0
+            err_msg = (r.stderr or "").strip().splitlines()[-1] if (r.stderr or "").strip() else f"exit {r.returncode}"
         except subprocess.TimeoutExpired:
             ok = False
+            err_msg = "timeout"
         if ok:
             if target.exists():
                 if target.is_dir():
@@ -556,14 +612,35 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str]:
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp.rename(target)
             synced_any = True
+            # Sync optional SQLite sidecars (-wal, -shm) and drop stale local copies when absent on remote
+            for suffix in spec.get("sidecars", ()):
+                sc_rel = rel + suffix
+                sc_target = dest / (spec["local_rel"] + suffix)
+                if sc_rel not in found:
+                    sc_target.unlink(missing_ok=True)
+                    continue
+                sc_tmp = dest / (spec["local_rel"] + suffix + ".new")
+                sc_tmp.unlink(missing_ok=True)
+                sc_cmd = ["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", f"{host}:{sc_rel}", str(sc_tmp)]
+                try:
+                    sr = subprocess.run(sc_cmd, capture_output=True, text=True, timeout=120)
+                    if sr.returncode == 0:
+                        sc_tmp.rename(sc_target)
+                    else:
+                        sc_tmp.unlink(missing_ok=True)
+                        warnings.append(f"{spec['vendor']}: failed to copy {suffix} sidecar")
+                except subprocess.TimeoutExpired:
+                    sc_tmp.unlink(missing_ok=True)
+                    warnings.append(f"{spec['vendor']}: timed out copying {suffix} sidecar")
         else:
             shutil.rmtree(tmp, ignore_errors=True)
             if tmp.exists():
                 tmp.unlink(missing_ok=True)
+            warnings.append(f"{spec['vendor']}: sync failed for {rel} ({err_msg})")
 
     if synced_any or (dest.exists() and any(dest.iterdir())):
-        return dest, True, "ok"
-    return None, False, "no agent data found"
+        return dest, True, "ok", warnings
+    return None, False, "no agent data found", warnings
 
 
 def parse_iso_local(ts: str | None) -> datetime.datetime | None:
@@ -592,6 +669,7 @@ def collect_claude_for_machine(
     session_rows: list[dict],
     hourly_agg: dict,
     unpriced: set[str],
+    warnings: list[str] | None = None,
 ) -> bool:
     pdir = home_root / ".claude" / "projects"
     if not pdir.is_dir():
@@ -611,6 +689,7 @@ def collect_claude_for_machine(
     sess_titles: dict[str, str] = {}
     sess_branches: dict[str, Counter[str]] = defaultdict(Counter)
     sess_efforts: dict[str, Counter[str]] = defaultdict(Counter)
+    unreadable_files = 0
 
     for proj_subdir in sorted(pdir.iterdir()):
         if not proj_subdir.is_dir():
@@ -679,7 +758,11 @@ def collect_claude_for_machine(
                         bucket["tokens"] += toks
                         bucket["events"] += 1
             except Exception:
+                unreadable_files += 1
                 continue
+
+    if unreadable_files and warnings is not None:
+        warnings.append(f"claude: skipped {unreadable_files} unreadable log file(s)")
 
     # Batch-resolve all unique cwds on this machine via git remote.origin.url
     resolver.resolve_batch(machine, all_cwds, host_online=host_online)
@@ -824,7 +907,7 @@ def collect_claude_for_machine(
     return found
 
 
-def load_antigravity_summaries(ag_dir: pathlib.Path) -> dict[str, dict]:
+def load_antigravity_summaries(ag_dir: pathlib.Path, warnings: list[str] | None = None) -> dict[str, dict]:
     db = ag_dir / "conversation_summaries.db"
     if not db.exists():
         return {}
@@ -845,6 +928,19 @@ def load_antigravity_summaries(ag_dir: pathlib.Path) -> dict[str, dict]:
                     except FileNotFoundError:
                         pass
             con = sqlite3.connect(str(dst))
+            tables = {
+                r[0]
+                for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "conversation_summaries" not in tables:
+                con.close()
+                con = None
+                if tables:
+                    msg = f"antigravity: {db.name} missing conversation_summaries table"
+                    print(f"  [warn] {msg}", file=sys.stderr)
+                    if warnings is not None:
+                        warnings.append(msg)
+                return {}
             rows = con.execute(
                 "SELECT conversation_id, title, workspace_uris FROM conversation_summaries"
             ).fetchall()
@@ -861,7 +957,10 @@ def load_antigravity_summaries(ag_dir: pathlib.Path) -> dict[str, dict]:
                     proj = str(w_uris)
             out[cid] = {"title": title or cid[:8], "workspace": proj}
     except Exception as e:
-        print(f"  [warn] failed to read {db}: {e}", file=sys.stderr)
+        msg = f"antigravity: failed to read {db.name} ({e})"
+        print(f"  [warn] {msg}", file=sys.stderr)
+        if warnings is not None:
+            warnings.append(msg)
     finally:
         if con is not None:
             con.close()
@@ -881,13 +980,14 @@ def collect_antigravity_for_machine(
     session_rows: list[dict],
     hourly_agg: dict,
     unpriced: set[str],
+    warnings: list[str] | None = None,
 ) -> bool:
     ag_dir = home_root / ".gemini" / "antigravity-cli"
     brain_dir = ag_dir / "brain"
     if not brain_dir.is_dir():
         return False
 
-    summaries = load_antigravity_summaries(ag_dir)
+    summaries = load_antigravity_summaries(ag_dir, warnings=warnings)
     ag_workspaces = {m.get("workspace", "") for m in summaries.values() if m.get("workspace")}
     resolver.resolve_batch(machine, ag_workspaces, host_online=host_online)
     since_iso = f"{since[:4]}-{since[4:6]}-{since[6:8]}" if since and len(since) == 8 else since
@@ -906,6 +1006,8 @@ def collect_antigravity_for_machine(
         lambda: {"inp": 0, "out": 0, "cr": 0, "cw": 0, "cost": 0.0, "unpriced": False}
     )
     found = False
+    unattributed_convs = 0
+    unreadable_transcripts = 0
 
     for conv_dir in sorted(brain_dir.iterdir()):
         if not conv_dir.is_dir():
@@ -984,9 +1086,12 @@ def collect_antigravity_for_machine(
                         last_ts = dt
                     found = True
         except Exception:
+            unreadable_transcripts += 1
             continue
 
         if s_inp + s_out + s_cr + s_cw > 0:
+            if not ws:
+                unattributed_convs += 1
             session_rows.append({
                 "id": cid,
                 "title": title,
@@ -1020,6 +1125,12 @@ def collect_antigravity_for_machine(
             "totalTokens": b["inp"] + b["out"] + b["cr"] + b["cw"],
             "unpriced": b["unpriced"],
         })
+    if unreadable_transcripts and warnings is not None:
+        warnings.append(f"antigravity: skipped {unreadable_transcripts} unreadable transcript(s)")
+    if unattributed_convs and warnings is not None:
+        warnings.append(
+            f"antigravity: {unattributed_convs} conversation(s) missing summary metadata (grouped under (no project))"
+        )
     return found
 
 
@@ -1101,12 +1212,12 @@ def main() -> None:
         print(f"Syncing {len(remotes)} remote host(s) in parallel...")
         with ThreadPoolExecutor(max_workers=min(6, len(remotes))) as ex:
             results = list(ex.map(lambda h: (h, *sync_remote_host(h)), remotes))
-        for host, root, fresh, note in results:
+        for host, root, fresh, note, host_warnings in results:
             if root is None:
-                status[host] = {"state": note, "fresh": False, "vendors": []}
+                status[host] = {"state": note, "fresh": False, "vendors": [], "warnings": host_warnings}
             else:
                 sources.append((host, root))
-                status[host] = {"state": note, "fresh": fresh, "vendors": []}
+                status[host] = {"state": note, "fresh": fresh, "vendors": [], "warnings": host_warnings}
 
     resolver = OriginResolver(local_name, aliases)
     daily_rows: list[dict] = []
@@ -1119,7 +1230,8 @@ def main() -> None:
 
     for machine, home_root in sources:
         print(f"Collecting {machine} from {home_root}...")
-        status.setdefault(machine, {"state": "ok", "fresh": True, "vendors": []})
+        status.setdefault(machine, {"state": "ok", "fresh": True, "vendors": [], "warnings": []})
+        machine_warnings: list[str] = status[machine].setdefault("warnings", [])
         host_online = bool(status[machine].get("fresh", True))
         machine_vendors: list[str] = []
         handled: set[str] = set()
@@ -1127,6 +1239,7 @@ def main() -> None:
         if collect_claude_for_machine(
             ccbin, machine, home_root, since, aliases, pricing,
             resolver, host_online, daily_rows, session_rows, hourly_agg, unpriced,
+            warnings=machine_warnings,
         ):
             machine_vendors.append("claude")
             handled.add("claude")
@@ -1134,6 +1247,7 @@ def main() -> None:
         if collect_antigravity_for_machine(
             ccbin, machine, home_root, since, aliases, pricing,
             resolver, host_online, daily_rows, session_rows, hourly_agg, unpriced,
+            warnings=machine_warnings,
         ):
             machine_vendors.append("antigravity")
             handled.add("antigravity")
@@ -1185,10 +1299,17 @@ def main() -> None:
     daily_rows.sort(key=lambda r: (r["date"], r["vendor"], r["machine"], r["project"], r["model"]))
     session_rows.sort(key=lambda s: (s["cost"], s["totalTokens"]), reverse=True)
 
+    all_warnings = [
+        f"[{m}] {w}"
+        for m, info in sorted(status.items())
+        for w in info.get("warnings", [])
+    ]
+
     payload = {
         "generated": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         "timezone": str(LOCAL_TZ),
         "status": status,
+        "warnings": all_warnings,
         "machines": sorted({m for m, _ in sources} | set(status.keys())),
         "vendors": vendors_list,
         "projectOrigins": resolver.origins_by_project,
@@ -1212,7 +1333,8 @@ def main() -> None:
     print(
         f"Done: {len(daily_rows)} daily rows, {len(session_rows)} sessions, "
         f"{len(hourly_rows)} hourly buckets, vendors={sorted(detected_vendors)}, "
-        f"total=${total_cost:.2f}, tokens={total_tokens:,}, unpriced={sorted(unpriced)}"
+        f"total=${total_cost:.2f}, tokens={total_tokens:,}, unpriced={sorted(unpriced)}, "
+        f"warnings={len(all_warnings)}"
     )
     print(f"Status: {status}")
 

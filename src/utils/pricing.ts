@@ -32,6 +32,47 @@ export function clearOverrides(): void {
   }
 }
 
+export function hasOverrides(ov: UserOverrides): boolean {
+  return Object.keys(ov.vendorOverrides).length > 0 || Object.keys(ov.modelRates).length > 0
+}
+
+export async function fetchServerOverrides(): Promise<UserOverrides | null> {
+  try {
+    const res = await fetch('./api/overrides', { cache: 'no-store' })
+    if (!res.ok) return null
+    const parsed = await res.json()
+    if (!parsed || typeof parsed !== 'object') return null
+    return {
+      vendorOverrides: parsed.vendorOverrides ?? {},
+      modelRates: parsed.modelRates ?? {},
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function saveServerOverrides(ov: UserOverrides): Promise<boolean> {
+  try {
+    const res = await fetch('./api/overrides', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(ov),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+export async function deleteServerOverrides(): Promise<boolean> {
+  try {
+    const res = await fetch('./api/overrides', { method: 'DELETE' })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
 function findRate(model: string, rates: Record<string, ModelRate>): ModelRate | undefined {
   if (rates[model]) return rates[model]
   const key = Object.keys(rates).find(k => k && (model.includes(k) || k.includes(model)))

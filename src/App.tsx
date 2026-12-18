@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, BarChart3, Flame, Layers, TrendingUp } from 'lucide-react'
 import type { DatePreset, MetricMode, SpendPayload, TabId, UserOverrides } from './types'
 import {
@@ -11,7 +11,16 @@ import {
   toIsoDate,
 } from './utils/date'
 import { downloadText } from './utils/format'
-import { applyOverrides, clearOverrides, loadOverrides, saveOverrides } from './utils/pricing'
+import {
+  applyOverrides,
+  clearOverrides,
+  deleteServerOverrides,
+  fetchServerOverrides,
+  hasOverrides,
+  loadOverrides,
+  saveOverrides,
+  saveServerOverrides,
+} from './utils/pricing'
 import { Header } from './components/Header'
 import { FilterBar } from './components/FilterBar'
 import { KpiGrid } from './components/KpiGrid'
@@ -72,6 +81,7 @@ export default function App() {
   })
 
   const [overrides, setOverrides] = useState<UserOverrides>(() => loadOverrides())
+  const saveTimerRef = useRef<number | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [setupOpen, setSetupOpen] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -204,13 +214,45 @@ export default function App() {
       .catch(() => {})
   }, [fetchData, pollSyncUntilDone])
 
+  // Sync overrides with server (migrating existing localStorage overrides once if server has none)
+  useEffect(() => {
+    let cancelled = false
+    fetchServerOverrides().then(serverOv => {
+      if (cancelled || !serverOv) return
+      if (hasOverrides(serverOv)) {
+        setOverrides(serverOv)
+        saveOverrides(serverOv)
+      } else {
+        const localOv = loadOverrides()
+        if (hasOverrides(localOv)) {
+          saveServerOverrides(localOv)
+        }
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const handleOverridesChange = (next: UserOverrides) => {
     setOverrides(next)
     saveOverrides(next)
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null
+      saveServerOverrides(next)
+    }, 300)
   }
 
   const handleResetOverrides = () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
     clearOverrides()
+    deleteServerOverrides()
     setOverrides({ vendorOverrides: {}, modelRates: {} })
   }
 
@@ -440,6 +482,7 @@ export default function App() {
         generated={payload.generated}
         timezone={payload.timezone}
         status={payload.status}
+        warnings={payload.warnings ?? []}
         vendorMap={derived.vendorMap}
         dark={dark}
         onToggleDark={() => setDark(d => !d)}
