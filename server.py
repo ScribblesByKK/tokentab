@@ -104,14 +104,11 @@ def _write_overrides(overrides: dict) -> None:
     tmp.write_text(json.dumps(overrides, indent=2, sort_keys=True))
     tmp.replace(OVERRIDES_FILE)
 
-DISCOVER_SPECS = [
-    ("claude", ".claude/projects"),
-    ("antigravity", ".gemini/antigravity-cli/brain"),
-    ("gemini", ".gemini/tmp"),
-    ("codex", ".codex/sessions"),
-    ("copilot", ".copilot"),
-    ("opencode", ".local/share/opencode"),
-]
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from collect import REMOTE_VENDOR_SPECS  # noqa: E402
+
+DISCOVER_SPECS = [(s["vendor"], s["remote_rel"]) for s in REMOTE_VENDOR_SPECS]
 
 
 def _parse_ssh_config_hosts() -> list[str]:
@@ -139,7 +136,7 @@ def _parse_ssh_config_hosts() -> list[str]:
 def _probe_host_vendors(host: str, is_local: bool = False) -> dict:
     if is_local:
         home = pathlib.Path.home()
-        found = [vid for vid, rel in DISCOVER_SPECS if (home / rel).exists()]
+        found = list(dict.fromkeys(vid for vid, rel in DISCOVER_SPECS if (home / rel).exists()))
         return {
             "host": host,
             "isLocal": True,
@@ -164,7 +161,7 @@ def _probe_host_vendors(host: str, is_local: bool = False) -> dict:
         )
         if r.returncode == 0 and "OS:windows" in r.stdout:
             found_rels = {ln.split("FOUND:", 1)[1].strip() for ln in r.stdout.splitlines() if ln.startswith("FOUND:")}
-            vendors = [vid for vid, rel in DISCOVER_SPECS if rel in found_rels]
+            vendors = list(dict.fromkeys(vid for vid, rel in DISCOVER_SPECS if rel in found_rels))
             return {"host": host, "isLocal": False, "reachable": True, "os": "windows", "vendors": vendors}
     except Exception:
         pass
@@ -178,7 +175,7 @@ def _probe_host_vendors(host: str, is_local: bool = False) -> dict:
         if r.returncode == 0 and "OS:" in r.stdout:
             os_name = next((ln.split("OS:", 1)[1].strip().lower() for ln in r.stdout.splitlines() if ln.startswith("OS:")), "unix")
             found_rels = {ln.split("FOUND:", 1)[1].strip() for ln in r.stdout.splitlines() if ln.startswith("FOUND:")}
-            vendors = [vid for vid, rel in DISCOVER_SPECS if rel in found_rels]
+            vendors = list(dict.fromkeys(vid for vid, rel in DISCOVER_SPECS if rel in found_rels))
             return {"host": host, "isLocal": False, "reachable": True, "os": os_name, "vendors": vendors}
     except Exception:
         pass

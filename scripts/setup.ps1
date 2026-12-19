@@ -26,7 +26,41 @@ if (-not $sshd) {
 }
 
 Write-Output "==> Checking detected agent directories under $env:USERPROFILE"
-foreach ($rel in @('.claude\projects', '.gemini\antigravity-cli\brain', '.gemini\tmp', '.codex\sessions', '.copilot', '.local\share\opencode')) {
+$agentPaths = @(
+  '.claude\projects',
+  '.gemini\antigravity-cli\brain',
+  '.codex\sessions',
+  '.codex\archived_sessions',
+  '.gemini\tmp',
+  '.local\share\opencode',
+  '.local\share\amp\threads',
+  '.factory\sessions',
+  '.config\manicode\projects',
+  '.config\manicode-dev\projects',
+  '.config\manicode-staging\projects',
+  '.hermes\state.db',
+  '.pi\agent\sessions',
+  '.local\share\goose\sessions',
+  '.local\share\Block\goose\sessions',
+  '.local\share\kilo\kilo.db',
+  '.copilot\session-state',
+  '.kimi\sessions',
+  '.kimi-code\sessions',
+  '.qwen\projects',
+  '.qwen\tmp',
+  '.openclaw\agents',
+  '.clawdbot\agents',
+  '.moltbot\agents',
+  '.moldbot\agents',
+  '.grok\sessions',
+  '.zcode\cli\db\db.sqlite',
+  '.cline\data\tasks',
+  'AppData\Roaming\Code\User\globalStorage\saoudrizwan.claude-dev\tasks',
+  'AppData\Roaming\Code - Insiders\User\globalStorage\saoudrizwan.claude-dev\tasks',
+  'AppData\Roaming\Cursor\User\globalStorage\saoudrizwan.claude-dev\tasks',
+  '.dsh\sessions'
+)
+foreach ($rel in $agentPaths) {
   $full = Join-Path $env:USERPROFILE $rel
   if (Test-Path $full) { Write-Output "    FOUND: $rel" }
 }

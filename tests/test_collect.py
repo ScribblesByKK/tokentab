@@ -194,5 +194,31 @@ class TestOverridesAndNormalization(unittest.TestCase):
         self.assertEqual(wt, "feat-a")
 
 
+class TestRemoteVendorSpecs(unittest.TestCase):
+    def test_covers_all_ccusage_vendors_without_credentials(self) -> None:
+        spec_vendors = {s["vendor"] for s in collect.REMOTE_VENDOR_SPECS}
+        self.assertEqual(spec_vendors, set(collect.VENDOR_LABELS.keys()))
+        forbidden_names = {
+            "auth.json",
+            "credentials.json",
+            ".credentials.json",
+            "oauth_creds.json",
+            "models-store.json",
+            "settings.json",
+            "config.json",
+            ".env",
+        }
+        for spec in collect.REMOTE_VENDOR_SPECS:
+            rel = spec["remote_rel"]
+            parts = set(rel.split("/"))
+            self.assertFalse(parts & forbidden_names, f"unsafe path in spec: {rel}")
+            self.assertEqual(spec["remote_rel"], spec["local_rel"])
+            self.assertIn(rel, collect._all_remote_rels())
+
+    def test_server_discover_specs_match_collect(self) -> None:
+        expected = [(s["vendor"], s["remote_rel"]) for s in collect.REMOTE_VENDOR_SPECS]
+        self.assertEqual(server.DISCOVER_SPECS, expected)
+
+
 if __name__ == "__main__":
     unittest.main()

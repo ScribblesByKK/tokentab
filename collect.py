@@ -54,14 +54,69 @@ VENDOR_LABELS = {
     "dsh": "DeepSeek Harness",
 }
 
-# Safe remote paths to mirror per vendor (never sync OAuth tokens or credential files).
+# Safe remote paths to mirror per vendor (never sync OAuth tokens, auth.json, or credential files).
+# Covers all 20 coding agent CLIs supported by ccusage 20.1.2 (matches VENDOR_LABELS).
 REMOTE_VENDOR_SPECS = [
+    # Claude Code
     {"vendor": "claude", "remote_rel": ".claude/projects", "local_rel": ".claude/projects", "is_dir": True},
+    # Antigravity
     {"vendor": "antigravity", "remote_rel": ".gemini/antigravity-cli/brain", "local_rel": ".gemini/antigravity-cli/brain", "is_dir": True},
     {"vendor": "antigravity", "remote_rel": ".gemini/antigravity-cli/conversation_summaries.db", "local_rel": ".gemini/antigravity-cli/conversation_summaries.db", "is_dir": False, "sidecars": ["-wal", "-shm"]},
+    # Codex CLI
     {"vendor": "codex", "remote_rel": ".codex/sessions", "local_rel": ".codex/sessions", "is_dir": True},
+    {"vendor": "codex", "remote_rel": ".codex/archived_sessions", "local_rel": ".codex/archived_sessions", "is_dir": True},
+    # Gemini CLI
     {"vendor": "gemini", "remote_rel": ".gemini/tmp", "local_rel": ".gemini/tmp", "is_dir": True},
+    # OpenCode
     {"vendor": "opencode", "remote_rel": ".local/share/opencode", "local_rel": ".local/share/opencode", "is_dir": True},
+    # Amp
+    {"vendor": "amp", "remote_rel": ".local/share/amp/threads", "local_rel": ".local/share/amp/threads", "is_dir": True},
+    # Droid
+    {"vendor": "droid", "remote_rel": ".factory/sessions", "local_rel": ".factory/sessions", "is_dir": True},
+    # Codebuff (skip credentials.json in ~/.config/manicode*)
+    {"vendor": "codebuff", "remote_rel": ".config/manicode/projects", "local_rel": ".config/manicode/projects", "is_dir": True},
+    {"vendor": "codebuff", "remote_rel": ".config/manicode-dev/projects", "local_rel": ".config/manicode-dev/projects", "is_dir": True},
+    {"vendor": "codebuff", "remote_rel": ".config/manicode-staging/projects", "local_rel": ".config/manicode-staging/projects", "is_dir": True},
+    # Hermes Agent
+    {"vendor": "hermes", "remote_rel": ".hermes/state.db", "local_rel": ".hermes/state.db", "is_dir": False, "sidecars": ["-wal", "-shm"]},
+    # pi-agent (skip auth.json and models-store.json in ~/.pi/agent)
+    {"vendor": "pi", "remote_rel": ".pi/agent/sessions", "local_rel": ".pi/agent/sessions", "is_dir": True},
+    # Goose
+    {"vendor": "goose", "remote_rel": ".local/share/goose/sessions", "local_rel": ".local/share/goose/sessions", "is_dir": True},
+    {"vendor": "goose", "remote_rel": ".local/share/Block/goose/sessions", "local_rel": ".local/share/Block/goose/sessions", "is_dir": True},
+    {"vendor": "goose", "remote_rel": "Library/Application Support/goose/sessions", "local_rel": "Library/Application Support/goose/sessions", "is_dir": True},
+    # Kilo
+    {"vendor": "kilo", "remote_rel": ".local/share/kilo/kilo.db", "local_rel": ".local/share/kilo/kilo.db", "is_dir": False, "sidecars": ["-wal", "-shm"]},
+    # GitHub Copilot CLI
+    {"vendor": "copilot", "remote_rel": ".copilot/session-state", "local_rel": ".copilot/session-state", "is_dir": True},
+    # Kimi (skip config.json/auth in ~/.kimi*)
+    {"vendor": "kimi", "remote_rel": ".kimi/sessions", "local_rel": ".kimi/sessions", "is_dir": True},
+    {"vendor": "kimi", "remote_rel": ".kimi-code/sessions", "local_rel": ".kimi-code/sessions", "is_dir": True},
+    # Qwen (skip oauth_creds.json/settings.json in ~/.qwen)
+    {"vendor": "qwen", "remote_rel": ".qwen/projects", "local_rel": ".qwen/projects", "is_dir": True},
+    {"vendor": "qwen", "remote_rel": ".qwen/tmp", "local_rel": ".qwen/tmp", "is_dir": True},
+    # OpenClaw (and legacy names)
+    {"vendor": "openclaw", "remote_rel": ".openclaw/agents", "local_rel": ".openclaw/agents", "is_dir": True},
+    {"vendor": "openclaw", "remote_rel": ".clawdbot/agents", "local_rel": ".clawdbot/agents", "is_dir": True},
+    {"vendor": "openclaw", "remote_rel": ".moltbot/agents", "local_rel": ".moltbot/agents", "is_dir": True},
+    {"vendor": "openclaw", "remote_rel": ".moldbot/agents", "local_rel": ".moldbot/agents", "is_dir": True},
+    # Grok Build CLI
+    {"vendor": "grok", "remote_rel": ".grok/sessions", "local_rel": ".grok/sessions", "is_dir": True},
+    # ZCode
+    {"vendor": "zcode", "remote_rel": ".zcode/cli/db/db.sqlite", "local_rel": ".zcode/cli/db/db.sqlite", "is_dir": False, "sidecars": ["-wal", "-shm"]},
+    # Cline
+    {"vendor": "cline", "remote_rel": ".cline/data/tasks", "local_rel": ".cline/data/tasks", "is_dir": True},
+    {"vendor": "cline", "remote_rel": ".config/Code/User/globalStorage/saoudrizwan.claude-dev/tasks", "local_rel": ".config/Code/User/globalStorage/saoudrizwan.claude-dev/tasks", "is_dir": True},
+    {"vendor": "cline", "remote_rel": ".config/Code - Insiders/User/globalStorage/saoudrizwan.claude-dev/tasks", "local_rel": ".config/Code - Insiders/User/globalStorage/saoudrizwan.claude-dev/tasks", "is_dir": True},
+    {"vendor": "cline", "remote_rel": ".config/Cursor/User/globalStorage/saoudrizwan.claude-dev/tasks", "local_rel": ".config/Cursor/User/globalStorage/saoudrizwan.claude-dev/tasks", "is_dir": True},
+    {"vendor": "cline", "remote_rel": "Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/tasks", "local_rel": "Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/tasks", "is_dir": True},
+    {"vendor": "cline", "remote_rel": "Library/Application Support/Code - Insiders/User/globalStorage/saoudrizwan.claude-dev/tasks", "local_rel": "Library/Application Support/Code - Insiders/User/globalStorage/saoudrizwan.claude-dev/tasks", "is_dir": True},
+    {"vendor": "cline", "remote_rel": "Library/Application Support/Cursor/User/globalStorage/saoudrizwan.claude-dev/tasks", "local_rel": "Library/Application Support/Cursor/User/globalStorage/saoudrizwan.claude-dev/tasks", "is_dir": True},
+    {"vendor": "cline", "remote_rel": "AppData/Roaming/Code/User/globalStorage/saoudrizwan.claude-dev/tasks", "local_rel": "AppData/Roaming/Code/User/globalStorage/saoudrizwan.claude-dev/tasks", "is_dir": True},
+    {"vendor": "cline", "remote_rel": "AppData/Roaming/Code - Insiders/User/globalStorage/saoudrizwan.claude-dev/tasks", "local_rel": "AppData/Roaming/Code - Insiders/User/globalStorage/saoudrizwan.claude-dev/tasks", "is_dir": True},
+    {"vendor": "cline", "remote_rel": "AppData/Roaming/Cursor/User/globalStorage/saoudrizwan.claude-dev/tasks", "local_rel": "AppData/Roaming/Cursor/User/globalStorage/saoudrizwan.claude-dev/tasks", "is_dir": True},
+    # DeepSeek Harness (dsh)
+    {"vendor": "dsh", "remote_rel": ".dsh/sessions", "local_rel": ".dsh/sessions", "is_dir": True},
 ]
 
 LOCAL_TZ = datetime.datetime.now().astimezone().tzinfo
