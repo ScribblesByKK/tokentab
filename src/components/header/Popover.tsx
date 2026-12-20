@@ -34,6 +34,9 @@ interface PopoverProps {
 export function Popover({ open, onClose, anchorRef, label, width = 384, children }: PopoverProps) {
   const desktop = useMediaQuery(DESKTOP)
   const panelRef = useRef<HTMLDivElement>(null)
+  // Callers pass inline arrows; keep the latest in a ref so the effect below does not rerun (and refocus) on every render.
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null)
 
   useLayoutEffect(() => {
@@ -52,12 +55,12 @@ export function Popover({ open, onClose, anchorRef, label, width = 384, children
     const anchor = anchorRef.current
     panelRef.current?.focus()
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') closeRef.current()
     }
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node
       if (panelRef.current?.contains(t) || anchor?.contains(t)) return
-      if (desktop) onClose()
+      if (desktop) closeRef.current()
     }
     document.addEventListener('keydown', onKey)
     document.addEventListener('mousedown', onDown)
@@ -68,7 +71,7 @@ export function Popover({ open, onClose, anchorRef, label, width = 384, children
       document.body.style.overflow = ''
       anchor?.focus({ preventScroll: true })
     }
-  }, [open, desktop, onClose, anchorRef])
+  }, [open, desktop, anchorRef])
 
   if (!open) return null
   const surface = 'border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 shadow-2xl'
