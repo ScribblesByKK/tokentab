@@ -4,12 +4,20 @@ You need one machine to host Tokentab (your laptop is fine) and, optionally, SSH
 
 ## Docker (recommended)
 
+The image is published on GitHub Container Registry (`ghcr.io/scribblesbykk/tokentab`, for `linux/amd64` and `linux/arm64`).
+You only need the compose file and a config, not the source:
+
 ```bash
-git clone https://github.com/ScribblesByKK/tokentab.git
-cd tokentab
-cp config.example.json config.json      # list your other machines under machines.remotes
-docker compose up -d
+mkdir tokentab && cd tokentab
+curl -fsSLO https://raw.githubusercontent.com/ScribblesByKK/tokentab/main/docker-compose.yml
+curl -fsSL  https://raw.githubusercontent.com/ScribblesByKK/tokentab/main/config.example.json -o config.json
+# edit config.json: list your other machines under machines.remotes
+docker compose up -d                    # pulls ghcr.io/scribblesbykk/tokentab:latest
 ```
+
+`latest` follows the main branch. For a fixed version, change `image:` in `docker-compose.yml` to a release tag such as
+`ghcr.io/scribblesbykk/tokentab:1.0.0`. To build the image yourself instead, clone the repository and run
+`docker build -t ghcr.io/scribblesbykk/tokentab:latest .` and then `docker compose up -d --pull never`.
 
 Open <http://127.0.0.1:8791>. With no data yet, the first sync starts by itself and the header shows it working.
 

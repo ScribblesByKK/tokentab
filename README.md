@@ -22,9 +22,10 @@ sends nothing anywhere.
 ## Quickstart
 
 ```bash
-git clone https://github.com/ScribblesByKK/tokentab.git && cd tokentab
-cp config.example.json config.json      # add your other machines under machines.remotes
-docker compose up -d                    # then open http://127.0.0.1:8791
+mkdir tokentab && cd tokentab
+curl -fsSLO https://raw.githubusercontent.com/ScribblesByKK/tokentab/main/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/ScribblesByKK/tokentab/main/config.example.json -o config.json
+docker compose up -d                    # pulls ghcr.io/scribblesbykk/tokentab, then open http://127.0.0.1:8791
 ```
 
 No Docker? `bash scripts/setup.sh --systemd` (Linux), `--launchd` (macOS) or `scripts\setup.ps1 -InstallTask` (Windows).
