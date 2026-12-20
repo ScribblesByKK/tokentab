@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.parse
 from collections import Counter, defaultdict
@@ -112,8 +114,12 @@ class _CappedReader:
 
 
 def unpack_tar_stream(stream, dest: pathlib.Path, max_bytes: int = PULL_MAX_BYTES, max_files: int = PULL_MAX_FILES,
-                      timeout_s: float = PULL_TIMEOUT_S) -> dict:
-    """Unpack a tar stream into dest. Only regular files and directories are created; returns counters."""
+                      timeout_s: float = PULL_TIMEOUT_S, written: dict | None = None) -> dict:
+    """Unpack a tar stream into dest. Only regular files and directories are created; returns counters.
+
+    Each file is written to a temporary name and renamed into place, so an interrupted pull never leaves a torn file.
+    `written` (if given) is filled as files land: relative posix path -> size, so a caller can keep its record of what
+    it holds even when the stream dies half way."""
     stats = {"files": 0, "bytes": 0, "skipped_links": 0, "skipped_secret": 0}
     reader = _CappedReader(stream, max_bytes, time.monotonic() + timeout_s)
     dest.mkdir(parents=True, exist_ok=True)
@@ -147,10 +153,14 @@ def unpack_tar_stream(stream, dest: pathlib.Path, max_bytes: int = PULL_MAX_BYTE
                 src = tf.extractfile(m)
                 if src is None:
                     continue
-                with src, open(target, "wb") as out:
+                part = target.with_name(target.name + ".part")
+                with src, open(part, "wb") as out:
                     shutil.copyfileobj(src, out, 1 << 20)
+                os.replace(part, target)
                 stats["files"] += 1
                 stats["bytes"] += m.size
+                if written is not None:
+                    written["/".join(parts)] = m.size
             except (FileExistsError, NotADirectoryError, IsADirectoryError):
                 continue  # conflicting names in a hostile archive: keep the first
             except OSError as e:
@@ -160,29 +170,109 @@ def unpack_tar_stream(stream, dest: pathlib.Path, max_bytes: int = PULL_MAX_BYTE
     return stats
 
 
-def remote_tar_command(rel: str, windows: bool) -> str:
+def remote_tar_command(rel: str, windows: bool, names_on_stdin: bool = False) -> str:
+    """Remote command that writes a tar stream of a directory (or, with names_on_stdin, of just the listed files)."""
+    t = " -T -" if names_on_stdin else " ."
     if windows:
-        return f'tar -C "$env:USERPROFILE\\{rel.replace("/", chr(92))}" -cf - .'
-    return f'COPYFILE_DISABLE=1 tar -C "$HOME/{rel}" -cf - . 2>/dev/null'
+        return f'tar -C "$env:USERPROFILE\\{rel.replace("/", chr(92))}" -cf -{t}'
+    return f'COPYFILE_DISABLE=1 tar -C "$HOME/{rel}" -cf -{t} 2>/dev/null'
 
 
-def pull_tree(host: str, rel: str, dest: pathlib.Path, windows: bool) -> tuple[bool, str, dict]:
-    """Pull a remote directory into dest. Returns (ok, error message, stats)."""
-    proc = subprocess.Popen(ssh_argv(host, 15, remote_tar_command(rel, windows)), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+def pull_tree(host: str, rel: str, dest: pathlib.Path, windows: bool, names: list[str] | None = None,
+              written: dict | None = None) -> tuple[bool, str, dict]:
+    """Pull a remote directory (or just `names` inside it) into dest. Returns (ok, error message, stats)."""
+    stdin = subprocess.PIPE if names is not None else subprocess.DEVNULL
+    proc = subprocess.Popen(ssh_argv(host, 15, remote_tar_command(rel, windows, names is not None)),
+                            stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     stats: dict = {}
+    feeder = None
     try:
+        if names is not None:
+            payload = ("\n".join(names) + "\n").encode("utf-8")
+
+            def feed() -> None:
+                try:
+                    assert proc.stdin is not None
+                    proc.stdin.write(payload)
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            feeder = threading.Thread(target=feed, daemon=True)
+            feeder.start()
         assert proc.stdout is not None
-        stats = unpack_tar_stream(proc.stdout, dest)
+        stats = unpack_tar_stream(proc.stdout, dest, written=written)
         # drain so ssh can exit, then judge: tar exits 1 when a log grew while being read, which is fine.
         proc.stdout.read()
         rc = proc.wait(timeout=30)
-        if rc not in (0, 1) and stats["files"] == 0:
+        if rc not in (0, 1) and stats["files"] == 0 and (names is None or names):
             return False, f"remote tar exited {rc}", stats
         return True, "", stats
     except PullError as e:
         return False, str(e), stats
     except (tarfile.TarError, EOFError, OSError, subprocess.TimeoutExpired) as e:
         return False, f"{type(e).__name__}: {e}", stats
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        if proc.stdout:
+            proc.stdout.close()
+
+
+TAIL_OVERLAP = 4096               # bytes re-read before the append point to prove the file was only appended to
+TAIL_MIN_SIZE = 256 * 1024        # below this a changed file is simply re-pulled whole
+TREE_PULL_MIN_FILES = 300         # more changed files than this: one whole-directory stream beats a long name list
+
+
+class TailMismatch(Exception):
+    """The remote file is no longer an extension of our copy (rewritten, truncated or rotated)."""
+
+
+def remote_tail_command(rel: str, relpath: str, start: int, windows: bool) -> str:
+    """Remote command that writes the bytes of <rel>/<relpath> from offset `start` to the end."""
+    if windows:
+        p = ps_quote((rel + "/" + relpath).replace("/", "\\"))
+        return (
+            f"$p = Join-Path $env:USERPROFILE {p}; "
+            "$fs = [IO.File]::Open($p, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite); "
+            f"try {{ [void]$fs.Seek({int(start)}, [IO.SeekOrigin]::Begin); $o = [Console]::OpenStandardOutput(); "
+            "$fs.CopyTo($o); $o.Flush() } finally { $fs.Dispose() }"
+        )
+    return f'cd "$HOME" && tail -c +{int(start) + 1} -- {shlex.quote(rel + "/" + relpath)}'
+
+
+def pull_tail(host: str, rel: str, relpath: str, local: pathlib.Path, windows: bool,
+              max_bytes: int = PULL_MAX_BYTES, timeout_s: float = PULL_TIMEOUT_S) -> int:
+    """Append to `local` whatever the remote file gained since we last copied it. Returns the new local size.
+
+    Re-reads TAIL_OVERLAP bytes we already hold and compares them, so a file that was rewritten instead of appended
+    to raises TailMismatch (the caller then copies the whole file)."""
+    size = local.stat().st_size
+    overlap = min(TAIL_OVERLAP, size)
+    start = size - overlap
+    proc = subprocess.Popen(ssh_argv(host, 15, remote_tail_command(rel, relpath, start, windows)),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        assert proc.stdout is not None
+        reader = _CappedReader(proc.stdout, max_bytes, time.monotonic() + timeout_s)
+        head = b""
+        while len(head) < overlap:
+            chunk = reader.read(overlap - len(head))
+            if not chunk:
+                raise TailMismatch("remote file is shorter than our copy")
+            head += chunk
+        with open(local, "r+b") as f:
+            f.seek(start)
+            if f.read(overlap) != head:
+                raise TailMismatch("remote file no longer starts with our copy")
+            f.seek(0, os.SEEK_END)
+            while True:
+                chunk = reader.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+        proc.wait(timeout=30)
+        return local.stat().st_size
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -770,45 +860,192 @@ def _all_remote_rels() -> list[str]:
     return rels
 
 
-def probe_remote_paths(host: str) -> tuple[bool, list[str], bool]:
-    """Return (reachable, remote_rel paths that exist on host, host is Windows)."""
-    rels = _all_remote_rels()
-    ps_list = ",".join("'" + r.replace("/", "\\") + "'" for r in rels)
-    ps_cmd = (
-        f"foreach ($d in @({ps_list})) {{ "
-        f"$p = Join-Path $env:USERPROFILE $d; "
-        f"if (Test-Path $p) {{ Write-Output ('FOUND:' + ($d -replace '\\\\','/')) }} }}"
+def _posix_listing_script(dirs: list[str], files: list[str]) -> str:
+    q = " ".join(shlex.quote(r) for r in dirs)
+    f = " ".join(shlex.quote(r) for r in files)
+    return (
+        "if stat -c %s / >/dev/null 2>&1; then "
+        "lsf() { find . -type f -exec stat -c '%s %Y %n' {} +; }; one() { stat -c '%s %Y' \"$1\"; }; "
+        "else lsf() { find . -type f -exec stat -f '%z %m %N' {} +; }; one() { stat -f '%z %m' \"$1\"; }; fi; "
+        f'for r in {q}; do d="$HOME/$r"; if [ -d "$d" ]; then printf \'D %s\\n\' "$r"; (cd "$d" && lsf 2>/dev/null); fi; done; '
+        f'for r in {f}; do d="$HOME/$r"; if [ -f "$d" ]; then s=$(one "$d" 2>/dev/null) && printf \'S %s %s\\n\' "$s" "$r"; fi; done; true'
     )
-    try:
-        r = subprocess.run(
-            ssh_argv(host, 12, ps_cmd),
-            capture_output=True, text=True, timeout=30,
-        )
-        if r.returncode == 0 and ("FOUND:" in r.stdout or not r.stderr.strip()):
-            found = [line.split("FOUND:", 1)[1].strip() for line in r.stdout.splitlines() if line.startswith("FOUND:")]
-            return True, found, True
-    except subprocess.TimeoutExpired:
-        return False, [], False
-    except Exception:
-        pass
 
-    # POSIX shell fallback if remote is Linux/macOS
-    sh_checks = "; ".join(f'[ -e "$HOME/{r}" ] && echo "FOUND:{r}"' for r in rels)
+
+def _powershell_listing_script(dirs: list[str], files: list[str]) -> str:
+    dl = ",".join(ps_quote(r.replace("/", "\\")) for r in dirs)
+    fl = ",".join(ps_quote(r.replace("/", "\\")) for r in files)
+    # Walk by hand and never enter a reparse point (symlink/junction): Get-ChildItem -Recurse would follow them.
+    return (
+        "$ErrorActionPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+        "function W($d, $pre) { foreach ($i in Get-ChildItem -LiteralPath $d -Force) { "
+        "if ($i.Attributes -band 1024) { continue }; "
+        "if ($i.PSIsContainer) { W $i.FullName ($pre + $i.Name + '/') } "
+        "else { $m = ([DateTimeOffset]$i.LastWriteTimeUtc).ToUnixTimeSeconds(); "
+        "Write-Output ('{0} {1} ./{2}{3}' -f $i.Length, $m, $pre, $i.Name) } } }; "
+        f"foreach ($r in @({dl})) {{ $p = Join-Path $env:USERPROFILE $r; "
+        "if (Test-Path -LiteralPath $p -PathType Container) { Write-Output ('D ' + ($r -replace '\\\\', '/')); W $p '' } }; "
+        f"foreach ($r in @({fl})) {{ $p = Join-Path $env:USERPROFILE $r; "
+        "if (Test-Path -LiteralPath $p -PathType Leaf) { $i = Get-Item -LiteralPath $p -Force; "
+        "$m = ([DateTimeOffset]$i.LastWriteTimeUtc).ToUnixTimeSeconds(); "
+        "Write-Output ('S {0} {1} {2}' -f $i.Length, $m, ($r -replace '\\\\', '/')) } }; exit 0"
+    )
+
+
+def parse_listing(text: str) -> dict:
+    """Parse the output of the listing scripts into {"dirs": {rel: {relpath: (size, mtime)}}, "files": {rel: (size, mtime)}}.
+
+    Anything that is not a well-formed line, or names a path we would refuse to unpack, is dropped."""
+    dirs: dict[str, dict[str, tuple[int, int]]] = {}
+    files: dict[str, tuple[int, int]] = {}
+    cur: dict[str, tuple[int, int]] | None = None
+    for line in text.splitlines():
+        line = line.rstrip("\r")
+        if line.startswith("D "):
+            cur = dirs.setdefault(line[2:], {})
+        elif line.startswith("S "):
+            bits = line[2:].split(" ", 2)
+            if len(bits) == 3 and bits[0].isdigit() and bits[1].isdigit():
+                files[bits[2]] = (int(bits[0]), int(bits[1]))
+        elif cur is not None and line[:1].isdigit():
+            bits = line.split(" ", 2)
+            if len(bits) != 3 or not bits[1].isdigit():
+                continue
+            parts = safe_member_parts(bits[2])
+            if parts is None or parts[-1].startswith("._") or is_secret_path(parts):
+                continue
+            cur["/".join(parts)] = (int(bits[0]), int(bits[1]))
+    return {"dirs": dirs, "files": files}
+
+
+def list_remote(host: str) -> tuple[bool, dict, bool]:
+    """List every known agent directory/file on host with size and mtime. Returns (reachable, listing, host is Windows)."""
+    dirs = [s["remote_rel"] for s in REMOTE_VENDOR_SPECS if s["is_dir"]]
+    files = [s["remote_rel"] + sfx for s in REMOTE_VENDOR_SPECS if not s["is_dir"] for sfx in ("",) + tuple(s.get("sidecars", ()))]
     try:
-        r = subprocess.run(
-            ssh_argv(host, 12, f"({sh_checks}) || true"),
-            capture_output=True, text=True, timeout=30,
-        )
-        if r.returncode == 0:
-            found = [line.split("FOUND:", 1)[1].strip() for line in r.stdout.splitlines() if line.startswith("FOUND:")]
-            return True, found, False
+        r = subprocess.run(ssh_argv(host, 12, _powershell_listing_script(dirs, files)), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120)
+        if r.returncode == 0 and (r.stdout.strip() or not r.stderr.strip()):
+            return True, parse_listing(r.stdout), True
+    except subprocess.TimeoutExpired:
+        return False, {"dirs": {}, "files": {}}, False
     except Exception:
         pass
-    return False, [], False
+    # POSIX (Linux/macOS). Wrapped in sh -c so a fish/csh login shell on the remote cannot choke on the syntax.
+    try:
+        r = subprocess.run(ssh_argv(host, 12, "sh -c " + shlex.quote(_posix_listing_script(dirs, files))),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        if r.returncode == 0:
+            return True, parse_listing(r.stdout), False
+    except Exception:
+        pass
+    return False, {"dirs": {}, "files": {}}, False
+
+
+SYNC_STATE_REL = pathlib.Path(".tokentab") / "sync-state.json"
+
+
+def load_sync_state(dest: pathlib.Path) -> dict:
+    try:
+        raw = json.loads((dest / SYNC_STATE_REL).read_text())
+        if isinstance(raw, dict) and raw.get("v") == 1:
+            return raw
+    except Exception:
+        pass
+    return {"v": 1, "dirs": {}, "files": {}}
+
+
+def save_sync_state(dest: pathlib.Path, state: dict) -> None:
+    p = dest / SYNC_STATE_REL
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".part")
+    tmp.write_text(json.dumps(state, separators=(",", ":")))
+    os.replace(tmp, p)
+
+
+def plan_dir_sync(listing: dict[str, tuple[int, int]], held: dict[str, list[int]], root: pathlib.Path) -> tuple[list[str], list[str]]:
+    """Decide what to fetch for one directory. Returns (whole files, files to extend by their tail).
+
+    A file is skipped when we already hold it at the same size and mtime. A large .jsonl that only grew is extended;
+    anything else that differs (or that we no longer hold on disk) is fetched whole. Remote deletions are ignored:
+    what we hold is kept."""
+    whole: list[str] = []
+    tails: list[str] = []
+    for rp, (size, mtime) in sorted(listing.items()):
+        local = root.joinpath(*rp.split("/"))
+        try:
+            have = local.stat().st_size
+        except OSError:
+            have = None
+        rec = held.get(rp)
+        if have is not None and rec and rec[0] == size and rec[1] == mtime and have == size:
+            continue
+        if (have is not None and rec and have == rec[0] and rp.endswith(".jsonl")
+                and rec[0] >= TAIL_MIN_SIZE and size > rec[0]):
+            tails.append(rp)
+        else:
+            whole.append(rp)
+    return whole, tails
+
+
+def sync_one_dir(host: str, rel: str, root: pathlib.Path, listing: dict[str, tuple[int, int]], held: dict[str, list[int]],
+                 windows: bool, warnings: list[str], vendor: str) -> bool:
+    """Bring `root` (cache copy of <host>:~/<rel>) up to date. Updates `held` in place. Returns True if anything is held."""
+    whole, tails = plan_dir_sync(listing, held, root)
+    notes: dict = {"skipped_secret": 0, "skipped_links": 0}
+    budget = PULL_MAX_BYTES
+    problems: list[str] = []
+
+    def record(written: dict[str, int]) -> None:
+        for rp, size in written.items():
+            lsz, lmt = listing.get(rp, (None, None))
+            held[rp] = [size, lmt if lsz == size else -1]
+
+    if whole:
+        written: dict[str, int] = {}
+        every_file = len(whole) > TREE_PULL_MIN_FILES
+        ok, err, st = pull_tree(host, rel, root, windows, None if every_file else whole, written)
+        record(written)
+        budget -= sum(written.values())
+        for k in notes:
+            notes[k] += st.get(k, 0) if st else 0
+        if not ok:
+            problems.append(err)
+        elif not every_file:
+            missed = [rp for rp in whole if rp not in written]
+            if missed:
+                problems.append(f"{len(missed)} file(s) the host listed did not arrive")
+    for rp in tails:
+        local = root.joinpath(*rp.split("/"))
+        try:
+            new_size = pull_tail(host, rel, rp, local, windows, max_bytes=max(budget, 1))
+            budget -= max(new_size - held[rp][0], 0)
+            held[rp] = [new_size, listing[rp][1] if new_size == listing[rp][0] else -1]
+        except TailMismatch:
+            written = {}
+            ok, err, _ = pull_tree(host, rel, root, windows, [rp], written)
+            record(written)
+            if not ok:
+                problems.append(err)
+        except (PullError, OSError, subprocess.TimeoutExpired) as e:
+            problems.append(f"{type(e).__name__}: {e}")
+            break
+    msgs = []
+    if notes["skipped_secret"]:
+        msgs.append(f"{notes['skipped_secret']} credential-like file(s) not copied")
+    if notes["skipped_links"]:
+        msgs.append(f"{notes['skipped_links']} symlink/special file(s) ignored")
+    if msgs:
+        warnings.append(f"{vendor}: {rel}: " + ", ".join(msgs))
+    if problems:
+        warnings.append(f"{vendor}: sync incomplete for {rel} ({problems[0]}); will resume next time")
+    return bool(held)
 
 
 def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[str]]:
-    """Mirror safe vendor dirs from host into cache/<host>. Returns (root, fresh, note, warnings)."""
+    """Bring cache/<host> up to date with the host's agent logs, transferring only what changed since last time.
+
+    The cache is an archive, not a mirror: files the host has since deleted are kept."""
     warnings: list[str] = []
     if not valid_host(host):
         warnings.append(f"ignored invalid host name {host!r}; use an ssh_config alias such as 'my-laptop'")
@@ -821,7 +1058,7 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[st
         new_claude_projects.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(legacy_projects), str(new_claude_projects))
 
-    reachable, found, windows = probe_remote_paths(host)
+    reachable, listing, windows = list_remote(host)
     if not reachable:
         if dest.exists() and any(dest.iterdir()):
             warnings.append("host unreachable; using cached copy")
@@ -829,58 +1066,48 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[st
         warnings.append("host unreachable; no cached copy available")
         return None, False, "unreachable, no cached copy", warnings
 
+    state = load_sync_state(dest)
     synced_any = False
     for spec in REMOTE_VENDOR_SPECS:
         rel = spec["remote_rel"]
-        if rel not in found:
-            continue
         target = dest / spec["local_rel"]
-        tmp = dest / (spec["local_rel"] + ".new")
-        shutil.rmtree(tmp, ignore_errors=True)
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
         if spec["is_dir"]:
-            ok, err_msg, st = pull_tree(host, rel, tmp, windows)
-            if ok:
-                notes = []
-                if st.get("skipped_secret"):
-                    notes.append(f"{st['skipped_secret']} credential-like file(s) not copied")
-                if st.get("skipped_links"):
-                    notes.append(f"{st['skipped_links']} symlink/special file(s) ignored")
-                if notes:
-                    warnings.append(f"{spec['vendor']}: {rel}: " + ", ".join(notes))
-        else:
+            if rel not in listing["dirs"]:
+                continue
+            held = state["dirs"].setdefault(rel, {})
+            try:
+                if sync_one_dir(host, rel, target, listing["dirs"][rel], held, windows, warnings, spec["vendor"]):
+                    synced_any = True
+            finally:
+                save_sync_state(dest, state)
+            continue
+        # single files (SQLite databases): copied whole, but only when size or mtime changed
+        if rel not in listing["files"]:
+            continue
+        for suffix in ("",) + tuple(spec.get("sidecars", ())):
+            r_rel = rel + suffix
+            l_target = dest / (spec["local_rel"] + suffix)
+            if r_rel not in listing["files"]:
+                if suffix:  # a stale -wal/-shm next to a fresh database would corrupt reads
+                    l_target.unlink(missing_ok=True)
+                    state["files"].pop(r_rel, None)
+                continue
+            rec = state["files"].get(r_rel)
+            if rec == list(listing["files"][r_rel]) and l_target.exists():
+                synced_any = synced_any or not suffix
+                continue
+            tmp = l_target.with_name(l_target.name + ".new")
             tmp.parent.mkdir(parents=True, exist_ok=True)
-            ok, err_msg = pull_file(host, rel, tmp)
-        if ok:
-            if target.exists():
-                if target.is_dir():
-                    shutil.rmtree(target, ignore_errors=True)
-                else:
-                    target.unlink(missing_ok=True)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            tmp.rename(target)
-            synced_any = True
-            # Sync optional SQLite sidecars (-wal, -shm) and drop stale local copies when absent on remote
-            for suffix in spec.get("sidecars", ()):
-                sc_rel = rel + suffix
-                sc_target = dest / (spec["local_rel"] + suffix)
-                if sc_rel not in found:
-                    sc_target.unlink(missing_ok=True)
-                    continue
-                sc_tmp = dest / (spec["local_rel"] + suffix + ".new")
-                sc_tmp.unlink(missing_ok=True)
-                sok, _serr = pull_file(host, sc_rel, sc_tmp, timeout_s=120)
-                if sok:
-                    sc_tmp.rename(sc_target)
-                else:
-                    sc_tmp.unlink(missing_ok=True)
-                    warnings.append(f"{spec['vendor']}: failed to copy {suffix} sidecar")
-        else:
-            shutil.rmtree(tmp, ignore_errors=True)
-            if tmp.exists():
+            tmp.unlink(missing_ok=True)
+            ok, err_msg = pull_file(host, r_rel, tmp, timeout_s=120 if suffix else PULL_TIMEOUT_S)
+            if ok:
+                os.replace(tmp, l_target)
+                state["files"][r_rel] = list(listing["files"][r_rel])
+                synced_any = synced_any or not suffix
+            else:
                 tmp.unlink(missing_ok=True)
-            warnings.append(f"{spec['vendor']}: sync failed for {rel} ({err_msg})")
+                warnings.append(f"{spec['vendor']}: " + (f"sync failed for {r_rel} ({err_msg})" if not suffix else f"failed to copy {suffix} sidecar"))
+        save_sync_state(dest, state)
 
     if synced_any or (dest.exists() and any(dest.iterdir())):
         return dest, True, "ok", warnings
