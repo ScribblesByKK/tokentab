@@ -1,0 +1,61 @@
+{
+  "machines": {
+    "local": "auto",
+    "remotes": []
+  },
+  "vendors": {
+    "claude": {
+      "label": "Claude Code",
+      "color": "#d97706",
+      "plan": "Pro",
+      "monthlyFee": 20,
+      "billing": "subscription",
+      "enabled": true
+    },
+    "antigravity": {
+      "label": "Antigravity",
+      "color": "#3b82f6",
+      "plan": "Google AI Pro",
+      "monthlyFee": 20,
+      "billing": "subscription",
+      "enabled": true
+    },
+    "gemini": {
+      "label": "Gemini CLI",
+      "color": "#6366f1",
+      "plan": "Shared",
+      "monthlyFee": 0,
+      "billing": "subscription",
+      "enabled": true
+    },
+    "codex": {
+      "label": "Codex CLI",
+      "color": "#10b981",
+      "plan": "Plus",
+      "monthlyFee": 20,
+      "billing": "subscription",
+      "enabled": true
+    },
+    "copilot": {
+      "label": "GitHub Copilot",
+      "color": "#8b5cf6",
+      "plan": "Pro",
+      "monthlyFee": 10,
+      "billing": "subscription",
+      "enabled": true
+    },
+    "opencode": {
+      "label": "OpenCode",
+      "color": "#14b8a6",
+      "plan": "PAYG",
+      "monthlyFee": 0,
+      "billing": "payg",
+      "enabled": true
+    }
+  },
+  "customPricing": {
+    "models": {}
+  },
+  "since": null,
+  "projectAliases": {}
+}

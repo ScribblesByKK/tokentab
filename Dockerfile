@@ -10,7 +10,8 @@ COPY src ./src
 RUN npm run build
 
 # Fetch standalone ccusage static binary for the current architecture
-RUN npm install --prefix /tmp/ccu --no-save ccusage@latest \
+ARG CCUSAGE_VERSION=20.1.2
+RUN npm install --prefix /tmp/ccu --no-save ccusage@${CCUSAGE_VERSION} \
     && cp /tmp/ccu/node_modules/@ccusage/ccusage-linux-*/bin/ccusage /tmp/ccusage-bin \
     && chmod +x /tmp/ccusage-bin
 
@@ -24,9 +25,15 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=builder /tmp/ccusage-bin /usr/local/bin/ccusage
 COPY --from=builder /build/dist ./dist
-COPY collect.py server.py config.json ./
+COPY collect.py server.py config.example.json ./
+RUN cp config.example.json config.json
 
-ENV BIND_HOST=127.0.0.1 \
+# Runs unprivileged; docker-compose.yml overrides the UID/GID to match the host user that owns ~/.ssh.
+RUN mkdir -p /app/cache /app/data /home/app && chown -R 1000:1000 /app/cache /app/data /home/app
+USER 1000:1000
+
+ENV HOME=/home/app \
+    BIND_HOST=127.0.0.1 \
     PORT=8791 \
     CACHE_DIR=/app/cache \
     PUBLIC_DATA_PATH=/app/data/data.json \

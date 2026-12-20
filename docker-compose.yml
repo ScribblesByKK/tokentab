@@ -1,16 +1,32 @@
+# Tokentab / Agent Spending: one container, read-only access to your agent logs and SSH config.
+#
+#   cp config.example.json config.json     # list your SSH host aliases under machines.remotes
+#   docker compose up -d                   # then open http://127.0.0.1:8791
+#
+# Machine-specific mounts (extra workspaces for git-origin lookup, timezone) go in docker-compose.override.yml,
+# which is git-ignored and merged automatically.
 services:
   agent-spending:
     image: ghcr.io/scribblesbykk/agent-spending:latest
     container_name: agent-spending
-    # Run as host UID/GID so mounted ~/.ssh, cache/, and data/ permissions match cleanly
-    user: "1000:1000"
-    # Host network so Tailscale MagicDNS (*.ts.net) and 127.0.0.1:8791 work identically
+    # Run as your UID/GID so the mounted ~/.ssh, cache/ and data/ permissions match.
+    # Export them first if they are not 1000: export UID GID=$(id -g)
+    user: "${UID:-1000}:${GID:-1000}"
+    # Host networking lets SSH resolve the same names (Tailscale MagicDNS, mDNS, /etc/hosts) as your shell does.
+    # The dashboard still listens on loopback only: BIND_HOST below.
     network_mode: host
     restart: unless-stopped
+    # Least privilege: the app only reads logs, writes cache/ and data/, and runs ssh/scp.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     environment:
-      - TZ=Asia/Kolkata
-      - HOME=/home/user
-      - BIND_HOST=127.0.0.1
+      - TZ=${TZ:-UTC}
+      - HOME=${HOME}
+      - BIND_HOST=127.0.0.1          # to serve other devices, set 0.0.0.0 AND DASHBOARD_PASSWORD (see SECURITY.md)
       - PORT=8791
       - REFRESH_HOUR=6
       - REFRESH_ON_START=true
@@ -18,19 +34,17 @@ services:
       - CACHE_DIR=/app/cache
       - PUBLIC_DATA_PATH=/app/data/data.json
       - DIST_DATA_PATH=/app/data/data.json
+      # - DASHBOARD_PASSWORD=change-me
+      # - ALLOWED_HOSTS=tokentab.lan
     volumes:
-      # Config & persistent outputs
       - ./config.json:/app/config.json:ro
       - ./cache:/app/cache
       - ./data:/app/data
-      # Read-only SSH config/keys + passwd/group for non-root OpenSSH UPG checks
+      # passwd/group let OpenSSH resolve your user inside the container.
       - /etc/passwd:/etc/passwd:ro
       - /etc/group:/etc/group:ro
-      - ${HOME}/.ssh:/home/user/.ssh:ro
-      # Read-only local agent logs (same path as host so git origin resolution matches cwd paths)
-      - ${HOME}/.claude/projects:/home/user/.claude/projects:ro
-      - ${HOME}/.gemini/antigravity-cli:/home/user/.gemini/antigravity-cli:ro
-      # Optional: mount workspace/services read-only if you want local git origin URL lookups inside container
-      - ${HOME}/workspace:/home/user/workspace:ro
-      - ${HOME}/herdr_experiments:/home/user/herdr_experiments:ro
-      - ${HOME}/services:/home/user/services:ro
+      # Read-only: SSH keys/config and the local agent logs. Mounted at the same path as on the host so that
+      # git-origin lookups and project paths match.
+      - ${HOME}/.ssh:${HOME}/.ssh:ro
+      - ${HOME}/.claude/projects:${HOME}/.claude/projects:ro
+      - ${HOME}/.gemini/antigravity-cli:${HOME}/.gemini/antigravity-cli:ro

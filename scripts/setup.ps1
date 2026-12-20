@@ -12,6 +12,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
+if (-not (Test-Path (Join-Path $Root 'config.json'))) {
+  Copy-Item (Join-Path $Root 'config.example.json') (Join-Path $Root 'config.json')
+  Write-Output "==> Created config.json (add your SSH host aliases under machines.remotes)"
+}
 
 Write-Output "==> Checking OpenSSH Server (sshd)"
 $sshd = Get-Service -Name sshd -ErrorAction SilentlyContinue

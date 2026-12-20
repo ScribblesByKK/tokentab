@@ -23,6 +23,8 @@ else
   echo "Warning: npm not found; skipping frontend build (install Node.js or use Docker Compose)."
 fi
 
+[ -f "$ROOT/config.json" ] || { cp "$ROOT/config.example.json" "$ROOT/config.json"; echo "==> Created config.json (add your SSH host aliases under machines.remotes)"; }
+
 echo "==> Running initial collection"
 python3 "$ROOT/collect.py"
 

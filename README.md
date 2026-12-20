@@ -23,7 +23,7 @@ Every dependency earns its place:
 ## Configuration
 
 Edit `config.json`:
-- `machines.remotes`: SSH host aliases (e.g., `["work-laptop", "gaming-pc", "mac-mini"]`)
+- `machines.remotes`: SSH host aliases (e.g., `["work-laptop", "mac-mini", "gaming-pc"]`). Names must be plain aliases or DNS names (letters, digits, `.`, `_`, `-`); copy `config.example.json` to `config.json` first
 - `vendors`: display label, color, plan name, `monthlyFee`, `billing` (`subscription` | `payg`)
 - `customPricing.models`: optional USD per 1M token overrides for unpriced models (e.g., `gemini-helium-high`)
 - `since`: `null` for all history or `"YYYYMMDD"`
@@ -37,11 +37,13 @@ python3 collect.py
 python3 server.py   # http://127.0.0.1:8791
 ```
 
-## Run in Docker (`dev-box`)
+## Run in Docker
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-`docker-compose.yml` uses `network_mode: host` so Tailscale MagicDNS (`*.ts.net`) works unchanged, and mounts `~/.ssh`, local agent logs, and workspace dirs read-only so pull sync and git `origin` resolution behave identically to the host.
+`docker-compose.yml` uses `network_mode: host` so SSH resolves names (Tailscale MagicDNS, mDNS) exactly like your shell, and mounts `~/.ssh` and your local agent logs read-only. The container runs unprivileged with a read-only root filesystem. Add extra workspaces (for git `origin` lookup) or a timezone in a git-ignored `docker-compose.override.yml`.
+
+The dashboard listens on `127.0.0.1` only. To reach it from other devices set `BIND_HOST=0.0.0.0` **and** `DASHBOARD_PASSWORD`; the server refuses to start publicly without a password. See [SECURITY.md](SECURITY.md).

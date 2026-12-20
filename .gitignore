@@ -7,3 +7,7 @@ public/data.json
 *.log
 .env
 tsconfig.tsbuildinfo
+
+config.json
+docker-compose.override.yml
+__pycache__/

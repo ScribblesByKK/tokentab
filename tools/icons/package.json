@@ -1,0 +1,6 @@
+{
+  "name": "tokentab-icons",
+  "private": true,
+  "description": "Renders the Tokentab app icon set from one drawing",
+  "dependencies": { "@resvg/resvg-js": "^2.6.2" }
+}
