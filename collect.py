@@ -9,6 +9,7 @@ import os
 import pathlib
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -1171,24 +1172,24 @@ def load_antigravity_summaries(ag_dir: pathlib.Path, warnings: list[str] | None 
                     except FileNotFoundError:
                         pass
             con = sqlite3.connect(str(dst))
-            tables = {
-                r[0]
-                for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-            }
-            if "conversation_summaries" not in tables:
+            try:  # close before the temp dir goes: Windows cannot delete a database that is still open
+                tables = {
+                    r[0]
+                    for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+                if "conversation_summaries" not in tables:
+                    if tables:
+                        msg = f"antigravity: {db.name} missing conversation_summaries table"
+                        print(f"  [warn] {msg}", file=sys.stderr)
+                        if warnings is not None:
+                            warnings.append(msg)
+                    return {}
+                rows = con.execute(
+                    "SELECT conversation_id, title, workspace_uris FROM conversation_summaries"
+                ).fetchall()
+            finally:
                 con.close()
                 con = None
-                if tables:
-                    msg = f"antigravity: {db.name} missing conversation_summaries table"
-                    print(f"  [warn] {msg}", file=sys.stderr)
-                    if warnings is not None:
-                        warnings.append(msg)
-                return {}
-            rows = con.execute(
-                "SELECT conversation_id, title, workspace_uris FROM conversation_summaries"
-            ).fetchall()
-            con.close()
-            con = None
         for cid, title, w_uris in rows:
             proj = ""
             if w_uris:
@@ -1442,7 +1443,7 @@ def main() -> None:
     since = cfg.get("since")
     if since:
         since = str(since).replace("-", "")
-    local_name = os.uname().nodename if cfg.get("machines", {}).get("local", "auto") == "auto" else cfg["machines"]["local"]
+    local_name = socket.gethostname() if cfg.get("machines", {}).get("local", "auto") == "auto" else cfg["machines"]["local"]
     remotes = list(dict.fromkeys(cfg.get("machines", {}).get("remotes", [])))
 
     ccbin = resolve_ccusage_bin()

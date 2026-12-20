@@ -227,7 +227,7 @@ class TestSafeUnpack(unittest.TestCase):
         return dest, stats, pathlib.Path(td.name)
 
     def files(self, dest: pathlib.Path) -> set[str]:
-        return {str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file() or p.is_symlink()}
+        return {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file() or p.is_symlink()}
 
     def test_regular_files_and_dirs_are_extracted(self) -> None:
         dest, stats, _ = self.unpack([("./", {"type": "dir"}), ("./proj/", {"type": "dir"}),

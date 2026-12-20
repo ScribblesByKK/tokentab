@@ -11,6 +11,7 @@ import json
 import os
 import pathlib
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -247,7 +248,7 @@ def _probe_host_vendors(host: str, is_local: bool = False) -> dict:
 
 
 def discover_hosts_and_vendors() -> dict:
-    local_name = os.uname().nodename
+    local_name = socket.gethostname()
     configured_remotes: list[str] = []
     if CONFIG_FILE.exists():
         try:

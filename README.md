@@ -29,6 +29,10 @@ Edit `config.json`:
 - `since`: `null` for all history or `"YYYYMMDD"`
 - `projectAliases`: optional rename map
 
+## Requirements and platforms
+
+Python 3.10+, `git` and an OpenSSH client on the machine that hosts the dashboard (Linux, macOS or Windows, all covered by CI). Machines you pull from only need an SSH server and `tar` (built in on Linux, macOS and Windows 10+).
+
 ## Run on host (systemd)
 
 ```bash
