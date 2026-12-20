@@ -275,7 +275,15 @@ def pull_tree(host: str, rel: str, dest: pathlib.Path, windows: bool, names: lis
             return False, f"remote tar exited {rc}", stats
         return True, "", stats
     except PullError as e:
-        return False, str(e), stats
+        msg = str(e)
+        if msg.startswith("not a tar stream"):   # say why the host sent nothing useful, if it exited with an error
+            try:
+                rc = proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                rc = None
+            if rc not in (None, 0, 1):
+                msg = f"remote tar exited {rc}"
+        return False, msg, stats
     except (tarfile.TarError, EOFError, OSError, subprocess.TimeoutExpired) as e:
         return False, f"{type(e).__name__}: {e}", stats
     finally:
@@ -353,21 +361,25 @@ def pull_tail(host: str, rel: str, relpath: str, local: pathlib.Path, windows: b
 def pull_file(host: str, rel: str, target: pathlib.Path, timeout_s: int = 600) -> tuple[bool, str]:
     """Copy one remote file with scp, killing the transfer if it grows past the cap (e.g. a sparse file)."""
     proc = subprocess.Popen(scp_argv(host, 15, rel, str(target)), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    deadline = time.monotonic() + timeout_s
-    while proc.poll() is None:
-        if time.monotonic() > deadline:
-            proc.kill(); proc.wait()
-            return False, "timeout"
-        try:
-            if target.exists() and target.stat().st_size > PULL_MAX_BYTES:
+    try:
+        deadline = time.monotonic() + timeout_s
+        while proc.poll() is None:
+            if time.monotonic() > deadline:
                 proc.kill(); proc.wait()
-                target.unlink(missing_ok=True)
-                return False, f"file exceeds the {PULL_MAX_BYTES // (1024 * 1024)} MB pull limit"
-        except OSError:
-            pass
-        time.sleep(0.2)
-    err = (proc.stderr.read() if proc.stderr else "").strip().splitlines()
-    return proc.returncode == 0, (err[-1] if err else f"exit {proc.returncode}")
+                return False, "timeout"
+            try:
+                if target.exists() and target.stat().st_size > PULL_MAX_BYTES:
+                    proc.kill(); proc.wait()
+                    target.unlink(missing_ok=True)
+                    return False, f"file exceeds the {PULL_MAX_BYTES // (1024 * 1024)} MB pull limit"
+            except OSError:
+                pass
+            time.sleep(0.2)
+        err = (proc.stderr.read() if proc.stderr else "").strip().splitlines()
+        return proc.returncode == 0, (err[-1] if err else f"exit {proc.returncode}")
+    finally:
+        if proc.stderr:
+            proc.stderr.close()
 
 
 def ps_quote(value: str) -> str:
@@ -895,14 +907,17 @@ def custom_cost(model: str, inp: int, out: int, cache_read: int, cache_write: in
             if k in model or model in k:
                 rate = v
                 break
-    if not rate:
+    if not isinstance(rate, dict) or not rate:   # a hand-edited config must not take the whole collection down
         return None
-    cost = (
-        inp * float(rate.get("input", 0))
-        + out * float(rate.get("output", 0))
-        + cache_read * float(rate.get("cacheRead", 0))
-        + cache_write * float(rate.get("cacheWrite", 0))
-    ) / 1_000_000.0
+    try:
+        cost = (
+            inp * float(rate.get("input", 0))
+            + out * float(rate.get("output", 0))
+            + cache_read * float(rate.get("cacheRead", 0))
+            + cache_write * float(rate.get("cacheWrite", 0))
+        ) / 1_000_000.0
+    except (TypeError, ValueError):
+        return None
     return round(cost, 6)
 
 
