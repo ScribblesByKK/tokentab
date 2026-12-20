@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import json
 import pathlib
 import subprocess
 import sys
@@ -68,7 +69,7 @@ class TestOriginTTL(unittest.TestCase):
         self.assertEqual(again.cache, r.cache)
 
     def test_a_legacy_cache_file_without_timestamps_is_asked_once_then_remembered(self) -> None:
-        (self.base / "origins.json").write_text('{"origins": {"me::%s": "old"}, "commonDirs": {}}' % self.repo)
+        (self.base / "origins.json").write_text(json.dumps({"origins": {f"me::{self.repo}": "old"}, "commonDirs": {}}))
         r = self.resolver()
         self.assertEqual(r.resolve_batch("me", {str(self.repo)}), (1, 1))
         self.assertEqual(r.resolve_batch("me", {str(self.repo)}), (0, 1))
