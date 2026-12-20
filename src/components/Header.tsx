@@ -107,11 +107,9 @@ export function Header({
     <header className="border-b border-stone-200 dark:border-stone-800 bg-white/85 dark:bg-stone-950/85 backdrop-blur sticky top-0 z-30">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-white font-bold text-xs shadow-sm shrink-0">
-            $
-          </div>
+          <img src={`${import.meta.env.BASE_URL}icons/tokentab.svg`} alt="" width={28} height={28} className="w-7 h-7 shrink-0" />
           <div className="flex items-center gap-2.5 min-w-0">
-            <h1 className="text-[15px] font-semibold tracking-tight truncate">Agent Spending</h1>
+            <h1 className="text-[15px] font-semibold tracking-tight truncate">Tokentab</h1>
             {demo && (
               <span
                 title="Everything on this page is invented. Install Tokentab to see your own spend."

@@ -458,7 +458,7 @@ export default function App() {
         r.unpriced,
       ].join(','),
     )
-    downloadText(`agent-spending-${range.start}-to-${range.end}.csv`, [header, ...lines].join('\n'), 'text/csv')
+    downloadText(`tokentab-${range.start}-to-${range.end}.csv`, [header, ...lines].join('\n'), 'text/csv')
   }
 
   if (loading && !payload) {
@@ -479,7 +479,7 @@ export default function App() {
           </div>
           <div>
             <h1 className="text-lg font-semibold">
-              {isEmpty ? 'No usage data yet' : 'Welcome to Agent Spending'}
+              {isEmpty ? 'No usage data yet' : 'Welcome to Tokentab'}
             </h1>
             <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
               {error

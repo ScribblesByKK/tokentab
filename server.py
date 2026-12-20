@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve the Agent Spending dashboard (dist/) with an on-demand /api/refresh endpoint."""
+"""Serve the Tokentab dashboard (dist/) with an on-demand /api/refresh endpoint."""
 from __future__ import annotations
 
 import base64
