@@ -1,0 +1,13 @@
+{
+  "slug": "tokentab",
+  "name": "Tokentab",
+  "kind": "product",
+  "worker": "tokentab-site",
+  "order": 10,
+  "summary": "Shows what your AI coding agents cost, across every machine you use. Local and private.",
+  "links": {
+    "demo": "/tokentab/demo/",
+    "source": "https://github.com/ScribblesByKK/tokentab"
+  },
+  "bare": ["/tokentab/demo/"]
+}

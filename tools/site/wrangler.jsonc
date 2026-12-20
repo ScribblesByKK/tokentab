@@ -1,15 +1,11 @@
 {
-  // Static files only (no Worker code): the documentation from docs/ and the synthetic-data demo, served under
-  // foss.kumarakrishnan.me/tokentab/. foss.kumarakrishnan.me is a container site shared with other products, each with its
-  // own repo, CI and Worker; a Worker route sends only this product's path here. Deployed by .github/workflows/site.yml.
+  // Static files only (no Worker code): the documentation from docs/ and the synthetic-data demo, under tokentab/.
+  // Public at foss.kumarakrishnan.me/tokentab/: the container Worker there (ScribblesByKK/foss) is the only route and
+  // proxies to this Worker on workers.dev, so no routes here. Deployed and registered by .github/workflows/site.yml.
   // Build first: npm run build:demo && npm run build:site && npm run stage:site
   "name": "tokentab-site",
   "compatibility_date": "2025-09-01",
   "workers_dev": true,
-  "routes": [
-    { "pattern": "foss.kumarakrishnan.me/tokentab", "zone_name": "kumarakrishnan.me" },
-    { "pattern": "foss.kumarakrishnan.me/tokentab/*", "zone_name": "kumarakrishnan.me" }
-  ],
   "assets": {
     "directory": "../../dist-deploy"
   }

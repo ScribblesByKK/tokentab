@@ -9,9 +9,8 @@ const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..',
 const docs = path.join(root, 'docs')
 const out = path.resolve(process.env.SITE_OUT || path.join(root, 'dist-site'))
 const repo = 'https://github.com/ScribblesByKK/tokentab'
-// foss.kumarakrishnan.me is a container site: every product has its own repo and CI and publishes under its own path
-// (here /tokentab/). The bar below is the part every product shares, so the whole thing reads as one site.
-const fossHome = process.env.FOSS_HOME || 'https://foss.kumarakrishnan.me/'
+// Served under foss.kumarakrishnan.me/tokentab/. The container there (ScribblesByKK/foss) adds the shared top bar with
+// the other projects, so these pages carry only Tokentab's own header.
 
 export const PAGES = [
   ['index', 'Overview'],
@@ -58,7 +57,6 @@ export function page({ file, title, body }) {
 <style>${css}</style>
 </head>
 <body>
-<div class="foss"><div class="wrap"><a href="${fossHome}">foss.kumarakrishnan.me</a><span aria-hidden="true">/</span><a href="${fossHome}#products">Products</a><a href="${fossHome}#libraries">Libraries</a></div></div>
 <header class="top"><div class="wrap bar">
   <a class="brand" href="index.html"><img src="img/tokentab.svg" alt="" width="28" height="28"><span>Tokentab</span></a>
   <span class="grow"></span>

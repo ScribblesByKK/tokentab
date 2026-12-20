@@ -5,9 +5,10 @@ Cloudflare Worker with static assets (`tools/site/wrangler.jsonc`). You only nee
 
 ## How it is hosted
 
-`foss.kumarakrishnan.me` is a container site for several projects. Each project has its own repository and its own CI, and publishes
-under its own path (`/tokentab/`, `/delight/`, ...). A Worker route sends only that path to the project's Worker, so one project
-can deploy without touching another. Every page carries the same thin "foss.kumarakrishnan.me" bar, so the pieces read as one site.
+`foss.kumarakrishnan.me` is a container site for several projects ([ScribblesByKK/foss](https://github.com/ScribblesByKK/foss)).
+Its Worker is the only route on that host: it serves the home page, proxies `/<slug>/…` to each project's own Worker, and
+adds one shared top bar with a tab per project. Each project deploys its own Worker from its own CI and then registers
+itself (`tools/site/foss.json` here), so the home page and the tabs pick it up without any change to the container.
 
 | Path | What | Deployed by |
 | --- | --- | --- |
@@ -19,8 +20,8 @@ can deploy without touching another. Every page carries the same thin "foss.kuma
 
 1. In Cloudflare, create an API token from the **Edit Cloudflare Workers** template for your zone, and note your account id.
 2. Add them as repository secrets named `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
-3. Change the `routes` in `tools/site/wrangler.jsonc` to your own hostname and path (or delete `routes` to use the `workers.dev` address),
-   and set `FOSS_HOME` when building if the bar should link elsewhere.
+3. Your copy is then served on its `workers.dev` address under `/tokentab/`. Delete the "Register" step in the workflow
+   unless you run a container like the one above.
 
 The deploy job stops with a message naming whichever secret is missing. Pull requests only build and test.
 

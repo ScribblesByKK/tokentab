@@ -28,4 +28,3 @@ blockquote{margin:1em 0;padding:.2em 1em;border-left:3px solid var(--amber);colo
 .foot{border-top:1px solid var(--line);padding-top:18px;padding-bottom:40px;color:var(--muted);font-size:14px}
 @media(max-width:760px){.layout{grid-template-columns:1fr;gap:12px}.side{position:static;flex-direction:row;flex-wrap:wrap}h1{font-size:1.7rem}}
 
-.foss{background:var(--code);border-bottom:1px solid var(--line);font-size:13px}.foss .wrap{display:flex;gap:14px;align-items:center;height:30px}.foss a{color:var(--muted);text-decoration:none}.foss a:first-child{font-weight:600;color:var(--fg)}.foss a:hover{color:var(--link)}.foss span{color:var(--line)}

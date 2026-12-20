@@ -1,7 +1,7 @@
 name: Site
 
 # Builds the documentation (docs/) and the synthetic-data demo, and deploys them as one static Cloudflare Worker
-# (tokentab-site, serving foss.kumarakrishnan.me/tokentab). Runs when the docs, the UI or the site builder change on main, or by hand.
+# (tokentab-site) and registers it with the foss.kumarakrishnan.me container, which serves it at /tokentab/. Runs when the docs, the UI or the site builder change on main, or by hand.
 # Pull requests only build and test. Setup and rollback: docs/hosting-the-site.md
 
 on:
@@ -74,6 +74,18 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx --yes wrangler@4 deploy --config tools/site/wrangler.jsonc
+      - name: Register on foss.kumarakrishnan.me
+        # Until the token has Workers KV Storage: Edit this step can fail; the deploy itself has already succeeded and an
+        # existing registration keeps working, so it only warns.
+        continue-on-error: true
+        # Puts tools/site/foss.json in the container's registry: the home page and the shared tab bar list Tokentab from it.
+        # Needs Workers KV Storage: Edit on the token.
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: >
+          npx --yes wrangler@4 kv key put "project:$(jq -r .slug tools/site/foss.json)" 1
+          --namespace-id c533794b926a438bad5e47d1f0f91e25 --remote --metadata "$(jq -c . tools/site/foss.json)"
       - name: Check the live site
         run: |
           for i in 1 2 3 4 5; do
