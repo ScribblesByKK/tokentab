@@ -9,5 +9,9 @@
     "demo": "/tokentab/demo/",
     "source": "https://github.com/ScribblesByKK/tokentab"
   },
-  "bare": ["/tokentab/demo/"]
+  "bare": [
+    "/tokentab/demo/"
+  ],
+  "icon": "/tokentab/img/tokentab.svg",
+  "accent": "#d97706"
 }

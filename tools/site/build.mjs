@@ -42,7 +42,10 @@ export function render(md) {
   return marked.parse(md, { renderer, gfm: true })
 }
 
-const css = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), 'site.css'), 'utf8')
+// The look comes from the foss.kumarakrishnan.me design kit (/_foss/kit.css, ScribblesByKK/foss); Tokentab sets only its
+// accent. Link colours are the 4.5:1 shades of the accent on each theme's background.
+const accent = `:root{--accent:#d97706;--accent-ink:#1c1917;--link:#b45309}
+@media (prefers-color-scheme:dark){:root{--accent:#f59e0b;--accent-ink:#1c1917;--link:#fbbf24}}`
 
 export function page({ file, title, body }) {
   const nav = PAGES.map(([f, t]) => `<a href="${f}.html"${f === file ? ' aria-current="page"' : ''}>${esc(t)}</a>`).join('')
@@ -54,14 +57,15 @@ export function page({ file, title, body }) {
 <title>${esc(title)} · Tokentab</title>
 <meta name="description" content="Tokentab shows what your AI coding agents cost, across every machine you use. Local, private, open source.">
 <link rel="icon" href="img/tokentab.svg" type="image/svg+xml">
-<style>${css}</style>
+<link rel="stylesheet" href="/_foss/kit.css">
+<style>${accent}</style>
 </head>
 <body>
 <header class="top"><div class="wrap bar">
   <a class="brand" href="index.html"><img src="img/tokentab.svg" alt="" width="28" height="28"><span>Tokentab</span></a>
   <span class="grow"></span>
-  <a class="pill" href="demo/index.html">Live demo</a>
-  <a class="pill ghost" href="${repo}">GitHub</a>
+  <a class="btn" href="demo/index.html">Live demo</a>
+  <a class="btn ghost" href="${repo}">GitHub</a>
 </div></header>
 <div class="wrap layout">
   <nav class="side" aria-label="Documentation">${nav}</nav>

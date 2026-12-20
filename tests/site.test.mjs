@@ -27,6 +27,7 @@ test('every internal link and image resolves, and anchors exist', () => {
     for (const m of html.matchAll(/(?:href|src)="([^"]+)"/g)) {
       const url = m[1]
       if (/^(https?:|mailto:|data:)/.test(url)) continue
+      if (url.startsWith('/_foss/')) continue   // served by the foss.kumarakrishnan.me container (the design kit)
       const [file, hash] = url.split('#')
       const target = file === '' ? `${f}.html` : file
       assert.ok(fs.existsSync(path.join(tmp, target)), `${f}: ${url} does not exist`)
