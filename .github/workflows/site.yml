@@ -1,7 +1,7 @@
 name: Site
 
 # Builds the documentation (docs/) and the synthetic-data demo, and deploys them as one static Cloudflare Worker
-# (tokentab-site, serving tokentab.kumarakrishnan.me). Runs when the docs, the UI or the site builder change on main, or by hand.
+# (tokentab-site, serving foss.kumarakrishnan.me/tokentab). Runs when the docs, the UI or the site builder change on main, or by hand.
 # Pull requests only build and test. Setup and rollback: docs/hosting-the-site.md
 
 on:
@@ -34,11 +34,12 @@ jobs:
       - run: npm run build:demo
       - run: npm run build:site
       - run: npm test
+      - run: npm run stage:site
       - run: npx --yes wrangler@4 deploy --dry-run --config tools/site/wrangler.jsonc
       - uses: actions/upload-artifact@v4
         with:
           name: site
-          path: dist-site
+          path: dist-deploy
           retention-days: 3
 
   deploy:
@@ -67,7 +68,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: site
-          path: dist-site
+          path: dist-deploy
       - name: Deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -76,8 +77,8 @@ jobs:
       - name: Check the live site
         run: |
           for i in 1 2 3 4 5; do
-            curl -fsS https://tokentab.kumarakrishnan.me/ | grep -qi tokentab \
-              && curl -fsS -o /dev/null https://tokentab.kumarakrishnan.me/demo/ && exit 0
+            curl -fsS https://foss.kumarakrishnan.me/tokentab/ | grep -qi tokentab \
+              && curl -fsS -o /dev/null https://foss.kumarakrishnan.me/tokentab/demo/ && exit 0
             sleep 6
           done
           echo "::error::the site did not answer after the deploy"; exit 1

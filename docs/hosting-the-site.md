@@ -1,14 +1,26 @@
 # Hosting this site
 
 The documentation and the demo are plain static files. `.github/workflows/site.yml` builds them and deploys them as one
-Cloudflare Worker with static assets (`tools/site/wrangler.jsonc`), served at `tokentab.kumarakrishnan.me` (docs at `/`, demo at `/demo/`).
-You only need this page if you fork the project and want your own copy.
+Cloudflare Worker with static assets (`tools/site/wrangler.jsonc`). You only need this page if you fork the project and want your own copy.
+
+## How it is hosted
+
+`foss.kumarakrishnan.me` is a container site for several projects. Each project has its own repository and its own CI, and publishes
+under its own path (`/tokentab/`, `/delight/`, ...). A Worker route sends only that path to the project's Worker, so one project
+can deploy without touching another. Every page carries the same thin "foss.kumarakrishnan.me" bar, so the pieces read as one site.
+
+| Path | What | Deployed by |
+| --- | --- | --- |
+| `/` | the home page that lists the projects | the container repository |
+| `/tokentab/` | these docs | `.github/workflows/site.yml` here |
+| `/tokentab/demo/` | the demo, with invented data | the same workflow |
 
 ## One-time setup
 
 1. In Cloudflare, create an API token from the **Edit Cloudflare Workers** template for your zone, and note your account id.
 2. Add them as repository secrets named `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
-3. Change the `routes` pattern in `tools/site/wrangler.jsonc` to your own hostname (or delete `routes` to use the `workers.dev` address).
+3. Change the `routes` in `tools/site/wrangler.jsonc` to your own hostname and path (or delete `routes` to use the `workers.dev` address),
+   and set `FOSS_HOME` when building if the bar should link elsewhere.
 
 The deploy job stops with a message naming whichever secret is missing. Pull requests only build and test.
 
@@ -17,7 +29,8 @@ The deploy job stops with a message naming whichever secret is missing. Pull req
 ```sh
 npm ci
 npm run build:demo   # the demo, with synthetic data
-npm run build:site   # the docs, plus the demo under /demo/
+npm run build:site   # the docs, plus the demo under demo/
+npm run stage:site   # puts them under tokentab/ for the route
 npx wrangler dev --config tools/site/wrangler.jsonc
 ```
 

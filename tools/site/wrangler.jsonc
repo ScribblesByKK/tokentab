@@ -1,12 +1,16 @@
 {
-  // Static site only (no Worker code): the documentation from docs/ with the synthetic-data demo under /demo/.
-  // Build it first: npm run build:demo && npm run build:site. Deployed by .github/workflows/site.yml.
+  // Static files only (no Worker code): the documentation from docs/ and the synthetic-data demo, served under
+  // foss.kumarakrishnan.me/tokentab/. foss.kumarakrishnan.me is a container site shared with other products, each with its
+  // own repo, CI and Worker; a Worker route sends only this product's path here. Deployed by .github/workflows/site.yml.
+  // Build first: npm run build:demo && npm run build:site && npm run stage:site
   "name": "tokentab-site",
   "compatibility_date": "2025-09-01",
   "workers_dev": true,
-  "routes": [{ "pattern": "tokentab.kumarakrishnan.me", "custom_domain": true }],
+  "routes": [
+    { "pattern": "foss.kumarakrishnan.me/tokentab", "zone_name": "kumarakrishnan.me" },
+    { "pattern": "foss.kumarakrishnan.me/tokentab/*", "zone_name": "kumarakrishnan.me" }
+  ],
   "assets": {
-    "directory": "../../dist-site",
-    "not_found_handling": "404-page"
+    "directory": "../../dist-deploy"
   }
 }
