@@ -28,10 +28,19 @@ roles or multi-tenancy, and is not designed to be exposed to the internet.
 - Hosts must be plain SSH aliases or DNS names (`[A-Za-z0-9._-]`, not starting with `-`). Anything else is ignored, so a
   hostile entry can neither inject ssh options nor escape `cache/`.
 - `ssh`/`scp` run with `BatchMode=yes`, no agent forwarding and all forwardings cleared, with `--` before the host.
+- **Directories are pulled as a `tar` stream, never with `scp -r`**, because `scp -r` follows symlinks (a link to `~/.ssh`
+  would be copied into the cache; a symlink loop fills the disk). The stream is unpacked by hand: only regular files and
+  directories are created, names that are absolute, contain `..` or are malformed are dropped, and nothing is ever
+  linked. A pull is aborted past 2 GB (`PULL_MAX_MB`), 500,000 files or 10 minutes, and a failed pull keeps the previous
+  cached copy.
+- Credential-looking files (`auth*.json`, `*oauth*`, `*credential*`, `*secret*`, `*token*`, `*.pem`, `*.key`, `id_*`,
+  `.env`, anything under `.ssh`/`.gnupg`/`.aws`/`.kube`) are never written to the cache, even if an agent keeps them
+  next to its session logs. They are still transmitted over the encrypted SSH channel before being discarded.
 - Use a dedicated SSH key for this tool (not your main one) so you can revoke it independently. A forced-command key
   does not work here, because the collector runs short shell commands and `scp` on the remote.
-- A remote that you do not fully trust can feed crafted log files into the collector. Logs are parsed as data
-  (JSON/SQLite) and never executed, but a malicious host can of course show whatever numbers it likes.
+- A remote that you do not fully trust can still feed crafted log files into the collector. Logs are parsed as data
+  (JSON/SQLite) and never executed, but a malicious host can of course show whatever numbers it likes. Single SQLite
+  files (and their `-wal`/`-shm` sidecars) are copied with `scp` under the same size cap.
 
 ## Docker
 

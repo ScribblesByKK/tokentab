@@ -12,7 +12,9 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
+import time
 import urllib.parse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -54,6 +56,158 @@ def scp_argv(host: str, timeout: int, remote_path: str, dest: str, recursive: bo
         raise ValueError(f"invalid host name: {host!r}")
     return ["scp", *(["-r"] if recursive else []), "-q", *SSH_HARDENING, "-o", f"ConnectTimeout={timeout}",
             "--", f"{host}:{remote_path}", dest]
+
+
+# ---- Safe remote pull --------------------------------------------------------------------------------------------
+# "scp -r" follows symlinks on the remote (a link to ~/.ssh or a loop fills the disk and copies secrets into the cache),
+# so directories are pulled as a tar stream (symlinks stay symlinks) and unpacked by hand: regular files and
+# directories only, sanitised names, a hard byte/file cap, a deadline, and no credential-looking files.
+PULL_MAX_BYTES = int(float(os.environ.get("PULL_MAX_MB", "2048")) * 1024 * 1024)
+PULL_MAX_FILES = 500_000
+PULL_TIMEOUT_S = 600
+SECRET_NAME_RE = re.compile(
+    r"(^auth[^/]*\.json$|credential|oauth|secret|token|\.pem$|\.key$|\.p12$|\.pfx$|^id_(rsa|dsa|ecdsa|ed25519)|^\.env|^\.netrc$)",
+    re.IGNORECASE,
+)
+SECRET_DIR_NAMES = {".ssh", ".gnupg", ".aws", ".kube"}
+
+
+class PullError(Exception):
+    pass
+
+
+def safe_member_parts(name: str) -> list[str] | None:
+    """Split a tar member name into safe path components, or None if it is absolute, escapes, or is malformed."""
+    n = name.replace("\\", "/")
+    while n.startswith("./"):
+        n = n[2:]
+    n = n.rstrip("/")
+    if not n or n == "." or "\x00" in n or n.startswith("/") or re.match(r"^[A-Za-z]:", n):
+        return None
+    parts = n.split("/")
+    if len(parts) > 64 or any(p in ("", ".", "..") or len(p) > 255 for p in parts):
+        return None
+    return parts
+
+
+def is_secret_path(parts: list[str]) -> bool:
+    return any(p.lower() in SECRET_DIR_NAMES for p in parts[:-1]) or bool(SECRET_NAME_RE.search(parts[-1]))
+
+
+class _CappedReader:
+    """File-like wrapper that aborts the stream when it exceeds the byte cap or the deadline."""
+
+    def __init__(self, raw, max_bytes: int, deadline: float):
+        self.raw, self.max_bytes, self.deadline, self.count = raw, max_bytes, deadline, 0
+
+    def read(self, n: int = -1) -> bytes:
+        if time.monotonic() > self.deadline:
+            raise PullError("timed out")
+        data = self.raw.read(n if n and n > 0 else 1 << 20)
+        self.count += len(data)
+        if self.count > self.max_bytes:
+            raise PullError(f"exceeded the {self.max_bytes // (1024 * 1024)} MB pull limit")
+        return data
+
+
+def unpack_tar_stream(stream, dest: pathlib.Path, max_bytes: int = PULL_MAX_BYTES, max_files: int = PULL_MAX_FILES,
+                      timeout_s: float = PULL_TIMEOUT_S) -> dict:
+    """Unpack a tar stream into dest. Only regular files and directories are created; returns counters."""
+    stats = {"files": 0, "bytes": 0, "skipped_links": 0, "skipped_secret": 0}
+    reader = _CappedReader(stream, max_bytes, time.monotonic() + timeout_s)
+    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        tf = tarfile.open(fileobj=reader, mode="r|")
+    except tarfile.TarError as e:
+        raise PullError(f"not a tar stream: {e}") from e
+    with tf:
+        for m in tf:
+            parts = safe_member_parts(m.name)
+            if parts is None:
+                continue
+            if parts[-1].startswith("._"):  # macOS AppleDouble metadata
+                continue
+            if not (m.isreg() or m.isdir()):
+                stats["skipped_links"] += 1
+                continue
+            if is_secret_path(parts):
+                stats["skipped_secret"] += 1
+                continue
+            target = dest.joinpath(*parts)
+            try:
+                if m.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                if stats["files"] >= max_files:
+                    raise PullError("too many files")
+                if m.size > max_bytes - reader.count:  # the header already tells us it cannot fit: refuse before writing
+                    raise PullError(f"file larger than the {max_bytes // (1024 * 1024)} MB pull limit")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                src = tf.extractfile(m)
+                if src is None:
+                    continue
+                with src, open(target, "wb") as out:
+                    shutil.copyfileobj(src, out, 1 << 20)
+                stats["files"] += 1
+                stats["bytes"] += m.size
+            except (FileExistsError, NotADirectoryError, IsADirectoryError):
+                continue  # conflicting names in a hostile archive: keep the first
+            except OSError as e:
+                if getattr(e, "errno", None) in (28, 122):  # ENOSPC / EDQUOT
+                    raise PullError("local disk full") from e
+                continue
+    return stats
+
+
+def remote_tar_command(rel: str, windows: bool) -> str:
+    if windows:
+        return f'tar -C "$env:USERPROFILE\\{rel.replace("/", chr(92))}" -cf - .'
+    return f'COPYFILE_DISABLE=1 tar -C "$HOME/{rel}" -cf - . 2>/dev/null'
+
+
+def pull_tree(host: str, rel: str, dest: pathlib.Path, windows: bool) -> tuple[bool, str, dict]:
+    """Pull a remote directory into dest. Returns (ok, error message, stats)."""
+    proc = subprocess.Popen(ssh_argv(host, 15, remote_tar_command(rel, windows)), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    stats: dict = {}
+    try:
+        assert proc.stdout is not None
+        stats = unpack_tar_stream(proc.stdout, dest)
+        # drain so ssh can exit, then judge: tar exits 1 when a log grew while being read, which is fine.
+        proc.stdout.read()
+        rc = proc.wait(timeout=30)
+        if rc not in (0, 1) and stats["files"] == 0:
+            return False, f"remote tar exited {rc}", stats
+        return True, "", stats
+    except PullError as e:
+        return False, str(e), stats
+    except (tarfile.TarError, EOFError, OSError, subprocess.TimeoutExpired) as e:
+        return False, f"{type(e).__name__}: {e}", stats
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        if proc.stdout:
+            proc.stdout.close()
+
+
+def pull_file(host: str, rel: str, target: pathlib.Path, timeout_s: int = 600) -> tuple[bool, str]:
+    """Copy one remote file with scp, killing the transfer if it grows past the cap (e.g. a sparse file)."""
+    proc = subprocess.Popen(scp_argv(host, 15, rel, str(target)), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    deadline = time.monotonic() + timeout_s
+    while proc.poll() is None:
+        if time.monotonic() > deadline:
+            proc.kill(); proc.wait()
+            return False, "timeout"
+        try:
+            if target.exists() and target.stat().st_size > PULL_MAX_BYTES:
+                proc.kill(); proc.wait()
+                target.unlink(missing_ok=True)
+                return False, f"file exceeds the {PULL_MAX_BYTES // (1024 * 1024)} MB pull limit"
+        except OSError:
+            pass
+        time.sleep(0.2)
+    err = (proc.stderr.read() if proc.stderr else "").strip().splitlines()
+    return proc.returncode == 0, (err[-1] if err else f"exit {proc.returncode}")
 
 
 def ps_quote(value: str) -> str:
@@ -615,8 +769,8 @@ def _all_remote_rels() -> list[str]:
     return rels
 
 
-def probe_remote_paths(host: str) -> tuple[bool, list[str]]:
-    """Return (reachable, list of remote_rel paths that exist on host)."""
+def probe_remote_paths(host: str) -> tuple[bool, list[str], bool]:
+    """Return (reachable, remote_rel paths that exist on host, host is Windows)."""
     rels = _all_remote_rels()
     ps_list = ",".join("'" + r.replace("/", "\\") + "'" for r in rels)
     ps_cmd = (
@@ -631,9 +785,9 @@ def probe_remote_paths(host: str) -> tuple[bool, list[str]]:
         )
         if r.returncode == 0 and ("FOUND:" in r.stdout or not r.stderr.strip()):
             found = [line.split("FOUND:", 1)[1].strip() for line in r.stdout.splitlines() if line.startswith("FOUND:")]
-            return True, found
+            return True, found, True
     except subprocess.TimeoutExpired:
-        return False, []
+        return False, [], False
     except Exception:
         pass
 
@@ -646,10 +800,10 @@ def probe_remote_paths(host: str) -> tuple[bool, list[str]]:
         )
         if r.returncode == 0:
             found = [line.split("FOUND:", 1)[1].strip() for line in r.stdout.splitlines() if line.startswith("FOUND:")]
-            return True, found
+            return True, found, False
     except Exception:
         pass
-    return False, []
+    return False, [], False
 
 
 def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[str]]:
@@ -666,7 +820,7 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[st
         new_claude_projects.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(legacy_projects), str(new_claude_projects))
 
-    reachable, found = probe_remote_paths(host)
+    reachable, found, windows = probe_remote_paths(host)
     if not reachable:
         if dest.exists() and any(dest.iterdir()):
             warnings.append("host unreachable; using cached copy")
@@ -685,18 +839,18 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[st
         if tmp.exists():
             tmp.unlink(missing_ok=True)
         if spec["is_dir"]:
-            tmp.mkdir(parents=True, exist_ok=True)
-            cmd = scp_argv(host, 15, f"{rel}/.", str(tmp), recursive=True)
+            ok, err_msg, st = pull_tree(host, rel, tmp, windows)
+            if ok:
+                notes = []
+                if st.get("skipped_secret"):
+                    notes.append(f"{st['skipped_secret']} credential-like file(s) not copied")
+                if st.get("skipped_links"):
+                    notes.append(f"{st['skipped_links']} symlink/special file(s) ignored")
+                if notes:
+                    warnings.append(f"{spec['vendor']}: {rel}: " + ", ".join(notes))
         else:
             tmp.parent.mkdir(parents=True, exist_ok=True)
-            cmd = scp_argv(host, 15, rel, str(tmp))
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-            ok = r.returncode == 0
-            err_msg = (r.stderr or "").strip().splitlines()[-1] if (r.stderr or "").strip() else f"exit {r.returncode}"
-        except subprocess.TimeoutExpired:
-            ok = False
-            err_msg = "timeout"
+            ok, err_msg = pull_file(host, rel, tmp)
         if ok:
             if target.exists():
                 if target.is_dir():
@@ -715,17 +869,12 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[st
                     continue
                 sc_tmp = dest / (spec["local_rel"] + suffix + ".new")
                 sc_tmp.unlink(missing_ok=True)
-                sc_cmd = scp_argv(host, 15, sc_rel, str(sc_tmp))
-                try:
-                    sr = subprocess.run(sc_cmd, capture_output=True, text=True, timeout=120)
-                    if sr.returncode == 0:
-                        sc_tmp.rename(sc_target)
-                    else:
-                        sc_tmp.unlink(missing_ok=True)
-                        warnings.append(f"{spec['vendor']}: failed to copy {suffix} sidecar")
-                except subprocess.TimeoutExpired:
+                sok, _serr = pull_file(host, sc_rel, sc_tmp, timeout_s=120)
+                if sok:
+                    sc_tmp.rename(sc_target)
+                else:
                     sc_tmp.unlink(missing_ok=True)
-                    warnings.append(f"{spec['vendor']}: timed out copying {suffix} sidecar")
+                    warnings.append(f"{spec['vendor']}: failed to copy {suffix} sidecar")
         else:
             shutil.rmtree(tmp, ignore_errors=True)
             if tmp.exists():

@@ -179,3 +179,124 @@ class TestLiveServer(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---- Safe remote pull ---------------------------------------------------------------------------------------------
+import io  # noqa: E402
+import tarfile  # noqa: E402
+
+
+def _tar(members: list[tuple[str, dict]]) -> io.BytesIO:
+    """Build a tar archive. Each member is (name, {type, data, linkname})."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for name, spec in members:
+            info = tarfile.TarInfo(name)
+            typ = spec.get("type", "file")
+            data = spec.get("data", b"")
+            if typ == "file":
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+            elif typ == "dir":
+                info.type = tarfile.DIRTYPE
+                tf.addfile(info)
+            elif typ == "symlink":
+                info.type = tarfile.SYMTYPE
+                info.linkname = spec["linkname"]
+                tf.addfile(info)
+            elif typ == "hardlink":
+                info.type = tarfile.LNKTYPE
+                info.linkname = spec["linkname"]
+                tf.addfile(info)
+            elif typ == "fifo":
+                info.type = tarfile.FIFOTYPE
+                tf.addfile(info)
+            elif typ == "chr":
+                info.type = tarfile.CHRTYPE
+                tf.addfile(info)
+    buf.seek(0)
+    return buf
+
+
+class TestSafeUnpack(unittest.TestCase):
+    def unpack(self, members, **kw):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        dest = pathlib.Path(td.name) / "out"
+        stats = collect.unpack_tar_stream(_tar(members), dest, **kw)
+        return dest, stats, pathlib.Path(td.name)
+
+    def files(self, dest: pathlib.Path) -> set[str]:
+        return {str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file() or p.is_symlink()}
+
+    def test_regular_files_and_dirs_are_extracted(self) -> None:
+        dest, stats, _ = self.unpack([("./", {"type": "dir"}), ("./proj/", {"type": "dir"}),
+                                      ("./proj/a.jsonl", {"data": b'{"a":1}\n'}), ("b.jsonl", {"data": b"x"})])
+        self.assertEqual(self.files(dest), {"proj/a.jsonl", "b.jsonl"})
+        self.assertEqual(stats["files"], 2)
+        self.assertEqual((dest / "proj" / "a.jsonl").read_bytes(), b'{"a":1}\n')
+
+    def test_symlinks_hardlinks_and_special_files_are_never_created(self) -> None:
+        dest, stats, tmp = self.unpack([
+            ("loop", {"type": "symlink", "linkname": "."}),
+            ("etc", {"type": "symlink", "linkname": "../../../../etc"}),
+            ("key", {"type": "symlink", "linkname": "/home/u/.ssh/id_ed25519"}),
+            ("hard", {"type": "hardlink", "linkname": "ok.txt"}),
+            ("fifo", {"type": "fifo"}), ("dev", {"type": "chr"}),
+            ("ok.txt", {"data": b"1"}),
+        ])
+        self.assertEqual(self.files(dest), {"ok.txt"})
+        self.assertEqual(stats["skipped_links"], 6)
+        self.assertEqual([p for p in dest.rglob("*") if p.is_symlink()], [])
+
+    def test_absolute_and_dotdot_names_cannot_escape(self) -> None:
+        dest, _, tmp = self.unpack([
+            ("/tmp/pwned-abs", {"data": b"x"}), ("../pwned-up", {"data": b"x"}), ("a/../../pwned-up2", {"data": b"x"}),
+            ("C:/Windows/pwned", {"data": b"x"}), ("a//b", {"data": b"x"}), ("fine/ok.txt", {"data": b"1"}),
+        ])
+        self.assertEqual(self.files(dest), {"fine/ok.txt"})
+        self.assertEqual({p.name for p in tmp.iterdir()}, {"out"})
+
+    def test_credential_like_files_are_dropped(self) -> None:
+        dest, stats, _ = self.unpack([
+            ("auth.json", {"data": b"{}"}), ("oauth_creds.json", {"data": b"{}"}), ("x/credentials.json", {"data": b"{}"}),
+            (".ssh/id_ed25519", {"data": b"k"}), ("id_rsa", {"data": b"k"}), ("api_token.txt", {"data": b"t"}),
+            ("server.pem", {"data": b"p"}), (".env", {"data": b"e"}), ("sessions/s1.jsonl", {"data": b"{}"}),
+        ])
+        self.assertEqual(self.files(dest), {"sessions/s1.jsonl"})
+        self.assertEqual(stats["skipped_secret"], 8)
+
+    def test_macos_appledouble_files_are_skipped_silently(self) -> None:
+        dest, stats, _ = self.unpack([("._.", {"data": b"x"}), ("proj/._a.jsonl", {"data": b"x"}), ("proj/a.jsonl", {"data": b"1"})])
+        self.assertEqual(self.files(dest), {"proj/a.jsonl"})
+        self.assertEqual(stats["skipped_links"], 0)
+
+    def test_byte_cap_aborts_the_stream(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(collect.PullError):
+                collect.unpack_tar_stream(_tar([("big.bin", {"data": b"\0" * 5_000_000})]), pathlib.Path(td) / "o", max_bytes=1_000_000)
+
+    def test_file_count_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(collect.PullError):
+                collect.unpack_tar_stream(_tar([(f"f{i}", {"data": b"x"}) for i in range(10)]), pathlib.Path(td) / "o", max_files=5)
+
+    def test_deadline(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(collect.PullError):
+                collect.unpack_tar_stream(_tar([("a", {"data": b"x"})]), pathlib.Path(td) / "o", timeout_s=-1)
+
+    def test_file_dir_name_conflict_keeps_first(self) -> None:
+        dest, _, _ = self.unpack([("a", {"data": b"file"}), ("a/b.txt", {"data": b"x"}), ("c/d", {"data": b"1"}), ("c", {"data": b"2"})])
+        self.assertEqual(self.files(dest), {"a", "c/d"})
+
+    def test_garbage_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(collect.PullError):
+                collect.unpack_tar_stream(io.BytesIO(b"this is not a tar archive" * 100), pathlib.Path(td) / "o")
+
+    def test_remote_commands_quote_paths_and_target_the_right_shell(self) -> None:
+        self.assertEqual(collect.remote_tar_command("Library/Application Support/goose/sessions", False),
+                         'COPYFILE_DISABLE=1 tar -C "$HOME/Library/Application Support/goose/sessions" -cf - . 2>/dev/null')
+        self.assertEqual(collect.remote_tar_command(".claude/projects", True),
+                         'tar -C "$env:USERPROFILE\\.claude\\projects" -cf - .')
