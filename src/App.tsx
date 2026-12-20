@@ -31,6 +31,7 @@ import { TokensPanel } from './components/TokensPanel'
 import { BreakdownPanel } from './components/BreakdownPanel'
 import { SettingsDrawer } from './components/SettingsDrawer'
 import { SetupModal } from './components/SetupModal'
+import { DEMO } from './demo/flag'
 
 const TABS: { id: TabId; label: string; icon: typeof BarChart3 }[] = [
   { id: 'overview', label: 'Overview', icon: BarChart3 },
@@ -75,6 +76,8 @@ export default function App() {
   const [loading, setLoading] = useState(true)
 
   const [dark, setDark] = useState<boolean>(() => {
+    const forced = new URLSearchParams(window.location.search).get('theme')   // ?theme=dark|light, for links and screenshots
+    if (forced === 'dark' || forced === 'light') return forced === 'dark'
     const saved = localStorage.getItem('agent_spending_theme')
     if (saved) return saved === 'dark'
     return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
@@ -140,6 +143,11 @@ export default function App() {
     if (!silent) setLoading(true)
     setError(null)
     try {
+      if (__DEMO__) {   // a literal after bundling, so the production build drops the generator
+        const { generateDemoPayload } = await import('./demo/generate')
+        setPayload(generateDemoPayload())
+        return
+      }
       const res = await fetch(`./data.json?t=${Date.now()}`, { cache: 'no-store' })
       if (!res.ok) throw new Error(`HTTP ${res.status} loading data.json`)
       const json: SpendPayload = await res.json()
@@ -178,6 +186,11 @@ export default function App() {
 
   const triggerSync = useCallback(async () => {
     if (refreshing) return
+    if (DEMO) {
+      await fetchData(true)
+      setRefreshNote('Demo data is invented; in your own install this pulls from every machine')
+      return
+    }
     setRefreshing(true)
     setRefreshNote('Starting sync…')
     try {
@@ -202,6 +215,7 @@ export default function App() {
   // Resume live progress indicator if page is reloaded mid-sync
   useEffect(() => {
     fetchData()
+    if (DEMO) return
     fetch('./api/status', { cache: 'no-store' })
       .then(r => (r.ok ? r.json() : null))
       .then(st => {
@@ -216,6 +230,7 @@ export default function App() {
 
   // Sync overrides with server (migrating existing localStorage overrides once if server has none)
   useEffect(() => {
+    if (DEMO) return
     let cancelled = false
     fetchServerOverrides().then(serverOv => {
       if (cancelled || !serverOv) return
@@ -240,6 +255,7 @@ export default function App() {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current)
     }
+    if (DEMO) return
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null
       saveServerOverrides(next)
@@ -252,7 +268,7 @@ export default function App() {
       saveTimerRef.current = null
     }
     clearOverrides()
-    deleteServerOverrides()
+    if (!DEMO) deleteServerOverrides()
     setOverrides({ vendorOverrides: {}, modelRates: {} })
   }
 
@@ -493,6 +509,7 @@ export default function App() {
         refreshing={refreshing}
         refreshNote={refreshNote}
         unpricedCount={derived.unpricedModels.length}
+        demo={DEMO}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 flex flex-col gap-4">

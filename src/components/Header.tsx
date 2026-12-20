@@ -18,6 +18,7 @@ interface HeaderProps {
   refreshing?: boolean
   refreshNote?: string
   unpricedCount: number
+  demo?: boolean
 }
 
 export function Header({
@@ -35,6 +36,7 @@ export function Header({
   refreshing = false,
   refreshNote = '',
   unpricedCount,
+  demo = false,
 }: HeaderProps) {
   const [hostOpen, setHostOpen] = useState(false)
   const popRef = useRef<HTMLDivElement>(null)
@@ -69,6 +71,14 @@ export function Header({
           </div>
           <div className="flex items-center gap-2.5 min-w-0">
             <h1 className="text-[15px] font-semibold tracking-tight truncate">Agent Spending</h1>
+            {demo && (
+              <span
+                title="Everything on this page is invented. Install Tokentab to see your own spend."
+                className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+              >
+                Demo · invented data
+              </span>
+            )}
 
             {/* Compact host sync status popover */}
             <div className="relative" ref={popRef}>

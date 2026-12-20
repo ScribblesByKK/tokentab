@@ -11,3 +11,4 @@ tsconfig.tsbuildinfo
 config.json
 docker-compose.override.yml
 __pycache__/
+dist-demo/

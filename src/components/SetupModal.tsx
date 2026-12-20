@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Check, Copy, Download, Loader2, Radar, Server, Terminal, X } from 'lucide-react'
 import { downloadText } from '../utils/format'
+import { DEMO } from '../demo/flag'
 
 interface DiscoveredHost {
   host: string
@@ -101,6 +102,10 @@ export function SetupModal({ open, onClose, onTriggerSync, refreshing }: SetupMo
   if (!open) return null
 
   const runDiscover = async () => {
+    if (DEMO) {
+      setScanError('Scanning your ssh config only works in a real install (it needs the local server).')
+      return
+    }
     setScanning(true)
     setScanError('')
     try {
