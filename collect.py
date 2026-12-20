@@ -63,6 +63,61 @@ def scp_argv(host: str, timeout: int, remote_path: str, dest: str, recursive: bo
             "--", f"{host}:{remote_path}", dest]
 
 
+# ---- Progress ----------------------------------------------------------------------------------------------------
+# When the dashboard server starts a sync it sets TOKENTAB_PROGRESS=1 and reads these lines from stdout to show what is
+# happening on each machine. On the command line nothing extra is printed.
+class Progress:
+    PREFIX = "@@tt "
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+
+    @property
+    def enabled(self) -> bool:
+        return os.environ.get("TOKENTAB_PROGRESS") == "1"
+
+    def emit(self, **event) -> None:
+        if not self.enabled:
+            return
+        with self.lock:
+            print(self.PREFIX + json.dumps(event, separators=(",", ":")), flush=True)
+
+    def plan(self, machines: list[str]) -> None:
+        self.emit(t="plan", machines=machines)
+
+    def step(self, machine: str, step: str, status: str, detail: str = "", **extra) -> None:
+        """status: running | done | warn | error | skipped"""
+        self.emit(t="step", machine=machine, step=step, status=status, detail=detail, **extra)
+
+
+PROGRESS = Progress()
+LAST_SYNC: dict[str, dict] = {}     # host -> what the last sync transferred (shown in the dashboard's machine list)
+LAST_INDEX: dict[str, dict] = {}    # machine -> what the last run had to read
+
+
+def describe_index(st: dict) -> str:
+    if not st.get("parsed") and not st.get("appended"):
+        return f"No new log data ({plural(st.get('files', 0), 'log')} checked)"
+    bits = []
+    if st["parsed"]:
+        bits.append(f"{st['parsed']:,} new log{'s' if st['parsed'] != 1 else ''}")
+    if st["appended"]:
+        bits.append(f"{st['appended']:,} grown")
+    return ", ".join(bits) + f" · {human_bytes(st['bytes'])} read"
+
+
+def human_bytes(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if abs(n) < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n} B"
+
+
+def plural(n: int, word: str) -> str:
+    return f"{n:,} {word}" if n == 1 else f"{n:,} {word}s"
+
+
 # ---- Safe remote pull --------------------------------------------------------------------------------------------
 # "scp -r" follows symlinks on the remote (a link to ~/.ssh or a loop fills the disk and copies secrets into the cache),
 # so directories are pulled as a tar stream (symlinks stay symlinks) and unpacked by hand: regular files and
@@ -115,13 +170,16 @@ class _CappedReader:
         return data
 
 
-def unpack_tar_stream(stream, dest: pathlib.Path, max_bytes: int = PULL_MAX_BYTES, max_files: int = PULL_MAX_FILES,
-                      timeout_s: float = PULL_TIMEOUT_S, written: dict | None = None) -> dict:
+def unpack_tar_stream(stream, dest: pathlib.Path, max_bytes: int | None = None, max_files: int | None = None,
+                      timeout_s: float | None = None, written: dict | None = None) -> dict:
     """Unpack a tar stream into dest. Only regular files and directories are created; returns counters.
 
     Each file is written to a temporary name and renamed into place, so an interrupted pull never leaves a torn file.
     `written` (if given) is filled as files land: relative posix path -> size, so a caller can keep its record of what
     it holds even when the stream dies half way."""
+    max_bytes = PULL_MAX_BYTES if max_bytes is None else max_bytes   # read at call time so PULL_MAX_MB / tests can change it
+    max_files = PULL_MAX_FILES if max_files is None else max_files
+    timeout_s = PULL_TIMEOUT_S if timeout_s is None else timeout_s
     stats = {"files": 0, "bytes": 0, "skipped_links": 0, "skipped_secret": 0}
     reader = _CappedReader(stream, max_bytes, time.monotonic() + timeout_s)
     dest.mkdir(parents=True, exist_ok=True)
@@ -188,7 +246,7 @@ def remote_tar_command(rel: str, windows: bool, names_on_stdin: bool = False) ->
 
 
 def pull_tree(host: str, rel: str, dest: pathlib.Path, windows: bool, names: list[str] | None = None,
-              written: dict | None = None) -> tuple[bool, str, dict]:
+              written: dict | None = None, max_bytes: int | None = None) -> tuple[bool, str, dict]:
     """Pull a remote directory (or just `names` inside it) into dest. Returns (ok, error message, stats)."""
     stdin = subprocess.PIPE if names is not None else subprocess.DEVNULL
     proc = subprocess.Popen(ssh_argv(host, 15, remote_tar_command(rel, windows, names is not None)),
@@ -209,7 +267,7 @@ def pull_tree(host: str, rel: str, dest: pathlib.Path, windows: bool, names: lis
             feeder = threading.Thread(target=feed, daemon=True)
             feeder.start()
         assert proc.stdout is not None
-        stats = unpack_tar_stream(proc.stdout, dest, written=written)
+        stats = unpack_tar_stream(proc.stdout, dest, max_bytes=max_bytes, written=written)
         # drain so ssh can exit, then judge: tar exits 1 when a log grew while being read, which is fine.
         proc.stdout.read()
         rc = proc.wait(timeout=30)
@@ -251,11 +309,13 @@ def remote_tail_command(rel: str, relpath: str, start: int, windows: bool) -> st
 
 
 def pull_tail(host: str, rel: str, relpath: str, local: pathlib.Path, windows: bool,
-              max_bytes: int = PULL_MAX_BYTES, timeout_s: float = PULL_TIMEOUT_S) -> int:
+              max_bytes: int | None = None, timeout_s: float | None = None) -> int:
     """Append to `local` whatever the remote file gained since we last copied it. Returns the new local size.
 
     Re-reads TAIL_OVERLAP bytes we already hold and compares them, so a file that was rewritten instead of appended
     to raises TailMismatch (the caller then copies the whole file)."""
+    max_bytes = PULL_MAX_BYTES if max_bytes is None else max_bytes
+    timeout_s = PULL_TIMEOUT_S if timeout_s is None else timeout_s
     size = local.stat().st_size
     overlap = min(TAIL_OVERLAP, size)
     start = size - overlap
@@ -728,21 +788,25 @@ class OriginResolver:
             return True
         return now - at > (self.TTL_KNOWN_S if self.cache.get(k) else self.TTL_UNKNOWN_S)
 
-    def resolve_batch(self, machine: str, cwds: set[str], host_online: bool = True) -> None:
-        """Resolve git origins for paths we have not asked about recently; the rest come from the cache."""
+    def resolve_batch(self, machine: str, cwds: set[str], host_online: bool = True) -> tuple[int, int]:
+        """Resolve git origins for paths we have not asked about recently; the rest come from the cache.
+
+        Returns (paths asked about just now, paths considered)."""
         now = time.time()
-        todo = {c for c in cwds if clean_path_str(c) and self._stale(machine, c, now)}
+        known = {c for c in cwds if clean_path_str(c)}
+        todo = {c for c in known if self._stale(machine, c, now)}
         if not todo:
-            return
+            return 0, len(known)
         if machine == self.local_name:
             self._resolve_local_batch(todo)
         elif host_online:
             if not self._resolve_remote_batch(machine, todo):
-                return
+                return 0, len(known)
         else:
-            return
+            return 0, len(known)
         for c in todo:
             self.checked[self._key(machine, c)] = now
+        return len(todo), len(known)
 
     def _lookup_cached(self, store: dict, machine: str, cwd: str):
         c = clean_path_str(cwd)
@@ -979,9 +1043,11 @@ SYNC_STATE_REL = pathlib.Path(".tokentab") / "sync-state.json"
 
 
 def load_sync_state(dest: pathlib.Path) -> dict:
+    """What we hold from a host, as recorded after the last sync. Anything unreadable or oddly shaped means "nothing"."""
     try:
         raw = json.loads((dest / SYNC_STATE_REL).read_text())
-        if isinstance(raw, dict) and raw.get("v") == 1:
+        if (isinstance(raw, dict) and raw.get("v") == 1 and isinstance(raw.get("dirs"), dict) and isinstance(raw.get("files"), dict)
+                and all(isinstance(d, dict) for d in raw["dirs"].values())):
             return raw
     except Exception:
         pass
@@ -1022,9 +1088,16 @@ def plan_dir_sync(listing: dict[str, tuple[int, int]], held: dict[str, list[int]
 
 
 def sync_one_dir(host: str, rel: str, root: pathlib.Path, listing: dict[str, tuple[int, int]], held: dict[str, list[int]],
-                 windows: bool, warnings: list[str], vendor: str) -> bool:
-    """Bring `root` (cache copy of <host>:~/<rel>) up to date. Updates `held` in place. Returns True if anything is held."""
+                 windows: bool, warnings: list[str], vendor: str, stats: dict | None = None) -> bool:
+    """Bring `root` (cache copy of <host>:~/<rel>) up to date. Updates `held` in place. Returns True if anything is held.
+
+    `stats` (if given) accumulates what happened: files listed, unchanged, fetched whole, extended, bytes received."""
     whole, tails = plan_dir_sync(listing, held, root)
+    st_ = stats if stats is not None else {}
+    for k in ("listed", "unchanged", "new", "changed", "extended", "bytes"):
+        st_.setdefault(k, 0)
+    st_["listed"] += len(listing)
+    st_["unchanged"] += len(listing) - len(whole) - len(tails)
     notes: dict = {"skipped_secret": 0, "skipped_links": 0}
     budget = PULL_MAX_BYTES
     problems: list[str] = []
@@ -1035,11 +1108,18 @@ def sync_one_dir(host: str, rel: str, root: pathlib.Path, listing: dict[str, tup
             held[rp] = [size, lmt if lsz == size else -1]
 
     if whole:
+        known_before = {rp for rp in whole if rp in held}
         written: dict[str, int] = {}
-        every_file = len(whole) > TREE_PULL_MIN_FILES
-        ok, err, st = pull_tree(host, rel, root, windows, None if every_file else whole, written)
+        # Names go to tar on stdin. GNU tar reads a leading "-" as an option and unquotes backslashes in such lists, and a
+        # newline cannot be sent at all, so a directory holding such names is pulled whole instead.
+        every_file = len(whole) > TREE_PULL_MIN_FILES or any(("\\" in n or "\n" in n or "\r" in n) for n in whole)
+        ok, err, st = pull_tree(host, rel, root, windows, None if every_file else ["./" + n for n in whole], written, max_bytes=budget)
         record(written)
-        budget -= sum(written.values())
+        got = sum(written.values())
+        budget -= got
+        st_["bytes"] += got
+        st_["changed"] += len([rp for rp in written if rp in known_before])
+        st_["new"] += len([rp for rp in written if rp not in known_before])
         for k in notes:
             notes[k] += st.get(k, 0) if st else 0
         if not ok:
@@ -1052,12 +1132,19 @@ def sync_one_dir(host: str, rel: str, root: pathlib.Path, listing: dict[str, tup
         local = root.joinpath(*rp.split("/"))
         try:
             new_size = pull_tail(host, rel, rp, local, windows, max_bytes=max(budget, 1))
-            budget -= max(new_size - held[rp][0], 0)
+            gained = max(new_size - held[rp][0], 0)
+            budget -= gained
+            st_["bytes"] += gained
+            st_["extended"] += 1
             held[rp] = [new_size, listing[rp][1] if new_size == listing[rp][0] else -1]
         except TailMismatch:
             written = {}
-            ok, err, _ = pull_tree(host, rel, root, windows, [rp], written)
+            ok, err, _ = pull_tree(host, rel, root, windows, ["./" + rp], written, max_bytes=max(budget, 1))
             record(written)
+            got = sum(written.values())
+            budget -= got
+            st_["bytes"] += got
+            st_["changed"] += len(written)
             if not ok:
                 problems.append(err)
         except (PullError, OSError, subprocess.TimeoutExpired) as e:
@@ -1075,6 +1162,21 @@ def sync_one_dir(host: str, rel: str, root: pathlib.Path, listing: dict[str, tup
     return bool(held)
 
 
+def describe_sync(st: dict) -> str:
+    """One line for the dashboard: what a sync of a host had to transfer."""
+    moved = st["new"] + st["changed"] + st["extended"]
+    if not moved:
+        return f"Up to date ({plural(st['listed'], 'file')} checked, nothing new)"
+    bits = []
+    if st["new"]:
+        bits.append(f"{st['new']:,} new")
+    if st["changed"]:
+        bits.append(f"{st['changed']:,} changed")
+    if st["extended"]:
+        bits.append(f"{st['extended']:,} extended")
+    return ", ".join(bits) + f" · {human_bytes(st['bytes'])} · {st['unchanged']:,} unchanged"
+
+
 def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[str]]:
     """Bring cache/<host> up to date with the host's agent logs, transferring only what changed since last time.
 
@@ -1084,6 +1186,7 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[st
         warnings.append(f"ignored invalid host name {host!r}; use an ssh_config alias such as 'my-laptop'")
         return None, False, "invalid host name", warnings
     dest = CACHE / host
+    started = time.monotonic()
     # Migrate legacy cache/<host>/projects layout into cache/<host>/.claude/projects if needed
     legacy_projects = dest / "projects"
     new_claude_projects = dest / ".claude" / "projects"
@@ -1091,16 +1194,26 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[st
         new_claude_projects.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(legacy_projects), str(new_claude_projects))
 
+    PROGRESS.step(host, "list", "running", "Connecting and listing files")
     reachable, listing, windows = list_remote(host)
     if not reachable:
         if dest.exists() and any(dest.iterdir()):
             warnings.append("host unreachable; using cached copy")
+            PROGRESS.step(host, "list", "warn", "Unreachable, using the cached copy")
+            PROGRESS.step(host, "fetch", "skipped", "Nothing to fetch")
             return dest, False, "unreachable, using cached copy", warnings
         warnings.append("host unreachable; no cached copy available")
+        PROGRESS.step(host, "list", "error", "Unreachable and nothing cached yet")
         return None, False, "unreachable, no cached copy", warnings
+    n_listed = sum(len(v) for v in listing["dirs"].values()) + len(listing["files"])
+    PROGRESS.step(host, "list", "done", f"{plural(n_listed, 'file')} on {'Windows' if windows else 'Unix'} host", files=n_listed)
 
     state = load_sync_state(dest)
+    stats: dict = {}
     synced_any = False
+    todo_dirs = [s for s in REMOTE_VENDOR_SPECS if s["is_dir"] and s["remote_rel"] in listing["dirs"]]
+    PROGRESS.step(host, "fetch", "running", "Comparing with what is already cached", n=0, of=len(todo_dirs))
+    done_dirs = 0
     for spec in REMOTE_VENDOR_SPECS:
         rel = spec["remote_rel"]
         target = dest / spec["local_rel"]
@@ -1109,10 +1222,13 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[st
                 continue
             held = state["dirs"].setdefault(rel, {})
             try:
-                if sync_one_dir(host, rel, target, listing["dirs"][rel], held, windows, warnings, spec["vendor"]):
+                if sync_one_dir(host, rel, target, listing["dirs"][rel], held, windows, warnings, spec["vendor"], stats):
                     synced_any = True
             finally:
                 save_sync_state(dest, state)
+            done_dirs += 1
+            PROGRESS.step(host, "fetch", "running", f"{VENDOR_LABELS.get(spec['vendor'], spec['vendor'])}: {rel}",
+                          n=done_dirs, of=len(todo_dirs), bytes=stats.get("bytes", 0))
             continue
         # single files (SQLite databases): copied whole, but only when size or mtime changed
         if rel not in listing["files"]:
@@ -1125,15 +1241,21 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[st
                     l_target.unlink(missing_ok=True)
                     state["files"].pop(r_rel, None)
                 continue
+            for k in ("listed", "unchanged", "new", "changed", "extended", "bytes"):
+                stats.setdefault(k, 0)
+            stats["listed"] += 1
             rec = state["files"].get(r_rel)
             if rec == list(listing["files"][r_rel]) and l_target.exists():
                 synced_any = synced_any or not suffix
+                stats["unchanged"] += 1
                 continue
             tmp = l_target.with_name(l_target.name + ".new")
             tmp.parent.mkdir(parents=True, exist_ok=True)
             tmp.unlink(missing_ok=True)
             ok, err_msg = pull_file(host, r_rel, tmp, timeout_s=120 if suffix else PULL_TIMEOUT_S)
             if ok:
+                stats["changed" if rec else "new"] += 1
+                stats["bytes"] += tmp.stat().st_size
                 os.replace(tmp, l_target)
                 state["files"][r_rel] = list(listing["files"][r_rel])
                 synced_any = synced_any or not suffix
@@ -1141,6 +1263,13 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[st
                 tmp.unlink(missing_ok=True)
                 warnings.append(f"{spec['vendor']}: " + (f"sync failed for {r_rel} ({err_msg})" if not suffix else f"failed to copy {suffix} sidecar"))
         save_sync_state(dest, state)
+
+    for k in ("listed", "unchanged", "new", "changed", "extended", "bytes"):
+        stats.setdefault(k, 0)
+    seconds = round(time.monotonic() - started, 2)
+    LAST_SYNC[host] = {**stats, "seconds": seconds, "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
+    incomplete = any("sync incomplete" in w or "sync failed" in w for w in warnings)
+    PROGRESS.step(host, "fetch", "warn" if incomplete else "done", describe_sync(stats), bytes=stats["bytes"])
 
     if synced_any or (dest.exists() and any(dest.iterdir())):
         return dest, True, "ok", warnings
@@ -1200,8 +1329,11 @@ def collect_claude_for_machine(
     # 1. Hourly buckets, unique cwds, per-(dir,date,model,cwd) / per-session token weights, titles, branches, effort.
     #    Read from the incremental index: each log is parsed once, then only the bytes appended since.
     since_iso = f"{since[:4]}-{since[4:6]}-{since[6:8]}" if since and len(since) == 8 else since
+    PROGRESS.step(machine, "index", "running", "Reading new log data")
     idx = usage_index_for(CACHE / "usage-index.db")
     istats = idx.update(machine, pdir, parse_iso_local, lambda m: strip_model_prefix("claude", m))
+    LAST_INDEX[machine] = dict(istats)
+    PROGRESS.step(machine, "index", "done", describe_index(istats), **{k: istats[k] for k in ("files", "parsed", "appended", "bytes")})
     agg = idx.aggregates(machine, since_iso)
     all_cwds: set[str] = agg["all_cwds"]
     dir_cwds = agg["dir_cwds"]
@@ -1220,7 +1352,12 @@ def collect_claude_for_machine(
         warnings.append(f"claude: skipped {unreadable_files} unreadable log file(s)")
 
     # Batch-resolve all unique cwds on this machine via git remote.origin.url
-    resolver.resolve_batch(machine, all_cwds, host_online=host_online)
+    PROGRESS.step(machine, "origins", "running", "Matching working directories to git repositories")
+    asked, total = resolver.resolve_batch(machine, all_cwds, host_online=host_online)
+    PROGRESS.step(machine, "origins", "done" if host_online or asked == 0 else "warn",
+                  f"{plural(asked, 'new path')} checked, {total - asked:,} already known" if total else "No working directories",
+                  asked=asked, total=total)
+    PROGRESS.step(machine, "price", "running", "Pricing usage with ccusage")
 
     # Compute stable fallback name per Claude project dir (shortest/root cwd so subdirs don't become project names)
     dir_fallback: dict[str, str] = {}
@@ -1662,6 +1799,7 @@ def main() -> None:
 
     sources: list[tuple[str, pathlib.Path]] = [(local_name, pathlib.Path.home())]
     status: dict[str, dict] = {}
+    PROGRESS.plan([local_name] + remotes)
 
     if remotes:
         print(f"Syncing {len(remotes)} remote host(s) in parallel...")
@@ -1690,6 +1828,7 @@ def main() -> None:
         host_online = bool(status[machine].get("fresh", True))
         machine_vendors: list[str] = []
         handled: set[str] = set()
+        PROGRESS.step(machine, "price", "running", "Pricing usage with ccusage")
 
         if collect_claude_for_machine(
             ccbin, machine, home_root, since, aliases, pricing,
@@ -1714,9 +1853,15 @@ def main() -> None:
             detected_vendors.add(v)
 
         status[machine]["vendors"] = machine_vendors
+        PROGRESS.step(machine, "price", "done", (f"Priced {plural(len(machine_vendors), 'agent')}: " + ", ".join(machine_vendors)) if machine_vendors else "No agent data found")
+        if machine in LAST_SYNC:
+            status[machine]["sync"] = LAST_SYNC[machine]
+        if machine in LAST_INDEX:
+            status[machine]["index"] = LAST_INDEX[machine]
 
     resolver.save()
     close_usage_indexes()
+    PROGRESS.step("*", "write", "running", "Writing the report")
 
     # Allocate daily cost proportionally into hourly buckets for richer hourly cost charts
     cost_by_day_mv: dict[tuple[str, str, str], float] = defaultdict(float)
@@ -1782,6 +1927,8 @@ def main() -> None:
     PUBLIC_DATA.write_text(encoded)
     if DIST_DATA.parent.is_dir():
         DIST_DATA.write_text(encoded)
+
+    PROGRESS.step("*", "write", "done", f"{len(daily_rows):,} daily rows, {len(session_rows):,} sessions")
 
     # Keep lightweight legacy summary comment optional
     total_cost = sum(r["cost"] for r in daily_rows)

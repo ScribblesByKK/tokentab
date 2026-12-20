@@ -85,8 +85,9 @@ class TestListingParser(unittest.TestCase):
         self.assertEqual(listing["dirs"][".claude/projects"], {"x.jsonl": (3, 4)})
 
 
-@unittest.skipUnless(POSIX, "the fake remote runs commands through sh")
-class TestIncrementalPull(unittest.TestCase):
+class FakeRemoteBase(unittest.TestCase):
+    __test__ = False
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         base = pathlib.Path(self._tmp.name)
@@ -99,10 +100,15 @@ class TestIncrementalPull(unittest.TestCase):
             self.commands.append(remote_cmd)
             return ["sh", "-c", remote_cmd]
 
+        def fake_scp(host: str, timeout: int, remote_path: str, dest: str, recursive: bool = False) -> list[str]:
+            self.commands.append("scp " + remote_path)
+            return ["cp", str(self.remote_home / remote_path), dest]
+
         patches = [
             mock.patch.dict(os.environ, {"HOME": str(self.remote_home)}),
             mock.patch.object(collect, "CACHE", self.cache),
             mock.patch.object(collect, "ssh_argv", fake_ssh),
+            mock.patch.object(collect, "scp_argv", fake_scp),
         ]
         for p in patches:
             p.start()
@@ -128,6 +134,12 @@ class TestIncrementalPull(unittest.TestCase):
 
     def tar_calls(self) -> list[str]:
         return [c for c in self.commands if " tar " in " " + c or c.startswith("tar ") or "tar -C" in c]
+
+
+
+@unittest.skipUnless(POSIX, "the fake remote runs commands through sh")
+class TestIncrementalPull(FakeRemoteBase):
+    __test__ = True
 
     def test_second_sync_transfers_nothing(self) -> None:
         self.write("p1/a.jsonl", b'{"a":1}\n')
@@ -221,6 +233,178 @@ class TestIncrementalPull(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(POSIX, "the fake remote runs commands through sh")
+class TestIncrementalGrill(FakeRemoteBase):
+    __test__ = True
+
+    def snapshot_remote(self) -> dict[str, bytes]:
+        root = self.remote_home / REL
+        return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file() and not p.is_symlink()}
+
+    def local_tree(self) -> dict[str, bytes]:
+        root = self.cache / "box" / REL
+        return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()} if root.exists() else {}
+
+    def test_random_histories_end_up_with_exactly_the_remote_content_and_keep_what_was_deleted(self) -> None:
+        import random
+        names = ["a.jsonl", "b c.jsonl", "ünï.jsonl", "-dash.jsonl", "deep/x.jsonl", "deep/er/y.jsonl", "plain.txt"]
+        for seed in range(6):
+            with self.subTest(seed=seed):
+                rnd = random.Random(seed)
+                shutil_rmtree(self.remote_home / REL)
+                shutil_rmtree(self.cache)
+                (self.remote_home / REL).mkdir(parents=True)
+                archive: dict[str, bytes] = {}          # what we must hold: last synced content of everything ever seen
+                clock = 1_700_000_000
+                big = lambda: b"".join(b'{"n":%d,"pad":"%s"}\n' % (rnd.randrange(10**6), b"x" * rnd.randrange(50, 300)) for _ in range(rnd.randrange(900, 1500)))  # noqa: E731
+                small = lambda: b"".join(b'{"n":%d}\n' % rnd.randrange(10**6) for _ in range(rnd.randrange(1, 8)))  # noqa: E731
+                for step in range(45):
+                    files = sorted(self.snapshot_remote())
+                    op = rnd.choice(["create", "create", "append", "append", "append", "rewrite", "delete", "touch", "none"])
+                    name = rnd.choice(names)
+                    if op == "create" or not files:
+                        self.write(name, big() if rnd.random() < 0.4 else small(), mtime=(clock := clock + 1))
+                    else:
+                        name = rnd.choice(files)
+                        path = self.remote_home / REL / name
+                        if op == "append":
+                            with path.open("ab") as fh:
+                                fh.write(big() if rnd.random() < 0.3 else small())
+                            os.utime(path, (clock := clock + 1,) * 2)
+                        elif op == "rewrite":
+                            keep = path.read_bytes()
+                            new = (keep[: len(keep) // 2] + small()) if rnd.random() < 0.5 else bytes(reversed(keep))[: len(keep)]
+                            path.write_bytes(new)
+                            os.utime(path, (clock := clock + 1,) * 2)
+                        elif op == "delete":
+                            path.unlink()
+                        elif op == "touch":
+                            os.utime(path, (clock := clock + 1,) * 2)
+                    if rnd.random() < 0.7 or step == 44:
+                        warnings = self.sync_quiet()
+                        self.assertEqual(warnings, [], f"seed {seed} step {step} op {op}")
+                        remote = self.snapshot_remote()
+                        archive.update(remote)
+                        local = self.local_tree()
+                        self.assertEqual(sorted(local), sorted(archive), f"seed {seed} step {step} op {op}: same files, deletions kept")
+                        for k, v in archive.items():
+                            self.assertEqual(local[k], v, f"seed {seed} step {step} op {op}: {k}")
+                        self.assertFalse([p for p in (self.cache / "box").rglob("*.part")], "no temp files left behind")
+
+    def sync_quiet(self) -> list[str]:
+        root, fresh, note, warnings = collect.sync_remote_host("box")
+        return warnings
+
+    def test_an_interrupted_pull_keeps_what_arrived_and_resumes(self) -> None:
+        for i in range(6):
+            self.write(f"p/f{i}.jsonl", (b"%d" % i) * 40_000)         # 40 KB each
+        with mock.patch.object(collect, "PULL_MAX_BYTES", 110_000):   # room for two files, not six
+            warnings = self.sync_quiet()
+        self.assertTrue(any("sync incomplete" in w and "will resume" in w for w in warnings), warnings)
+        got = sorted(p.name for p in (self.cache / "box" / REL / "p").glob("*.jsonl"))
+        self.assertTrue(0 < len(got) < 6, got)
+        warnings = self.sync_quiet()
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(list((self.cache / "box" / REL / "p").glob("*.jsonl"))), 6)
+        last = collect.LAST_SYNC["box"]
+        self.assertEqual((last["new"], last["unchanged"]), (6 - len(got), len(got)), "only the files that had not arrived were fetched")
+
+    def test_a_damaged_or_foreign_state_file_just_means_a_fresh_start(self) -> None:
+        self.write("p/a.jsonl", b"one\n")
+        self.sync_quiet()
+        state = self.cache / "box" / ".tokentab" / "sync-state.json"
+        for junk in (b"{not json", b'{"v": 99}', b"[]", b"", b'{"v":1,"dirs":5,"files":null}'):
+            state.write_bytes(junk)
+            (self.cache / "box" / REL / "p" / "a.jsonl").unlink(missing_ok=True)
+            self.assertEqual(self.sync_quiet(), [], junk)
+            self.assertEqual((self.cache / "box" / REL / "p" / "a.jsonl").read_bytes(), b"one\n")
+
+    def test_names_with_spaces_unicode_leading_dashes_and_quotes_arrive(self) -> None:
+        weird = ["with space.jsonl", "ünïcode-日本.jsonl", "-leading-dash.jsonl", "it's quoted.jsonl", 'dq"uote.jsonl', "semi;colon.jsonl",
+                 "dollar$HOME.jsonl", "back`tick`.jsonl", "star*.jsonl", "d i r/with space.jsonl"]
+        for n in weird:
+            self.write(n, n.encode("utf-8") + b"\n")
+        self.assertEqual(self.sync_quiet(), [])
+        for n in weird:
+            self.assertEqual(self.cached(n).read_bytes(), n.encode("utf-8") + b"\n", n)
+        self.commands.clear()
+        self.assertEqual(self.sync_quiet(), [])
+        self.assertEqual(self.tar_calls(), [], "and none of them look changed the second time")
+
+    def test_a_filename_with_a_newline_is_ignored_not_trusted(self) -> None:
+        self.write("ok.jsonl", b"fine\n")
+        try:
+            self.write("evil\n999999 1 ./../../escape.jsonl", b"nope\n")
+        except OSError:
+            self.skipTest("this filesystem cannot hold a newline in a name")
+        self.assertEqual(self.sync_quiet(), [])
+        self.assertEqual(self.cached("ok.jsonl").read_bytes(), b"fine\n")
+        self.assertFalse((self.cache / "escape.jsonl").exists())
+        self.assertFalse((self.cache / "box" / "escape.jsonl").exists())
+        self.assertFalse([p for p in self.cache.rglob("escape*")])
+
+    def test_a_remote_log_that_shrank_is_fetched_whole_not_appended(self) -> None:
+        base = b'{"x":"' + b"y" * 300 + b'"}\n'
+        self.write("p/big.jsonl", base * 1500, mtime=1_700_000_000)
+        self.sync_quiet()
+        self.write("p/big.jsonl", base * 900, mtime=1_700_000_100)   # truncated and rewritten
+        self.sync_quiet()
+        self.assertEqual(self.cached("p/big.jsonl").read_bytes(), base * 900)
+
+    def test_tail_extension_works_across_many_sync_rounds(self) -> None:
+        line = b'{"k":"' + b"z" * 100 + b'"}\n'
+        content = line * 3000
+        self.write("p/long.jsonl", content, mtime=1_700_000_000)
+        self.sync_quiet()
+        for r in range(1, 8):
+            self.commands.clear()
+            content += line * (r * 7)
+            self.write("p/long.jsonl", content, mtime=1_700_000_000 + r)
+            self.sync_quiet()
+            self.assertEqual(self.cached("p/long.jsonl").read_bytes(), content, f"round {r}")
+        self.assertEqual(len([c for c in self.commands if "tail -c" in c]), 1, "each round was one small tail")
+        self.assertEqual(self.tar_calls(), [])
+
+    def test_the_same_directory_name_in_two_vendors_is_kept_apart(self) -> None:
+        other = self.remote_home / ".codex" / "sessions"
+        other.mkdir(parents=True)
+        (other / "x.jsonl").write_bytes(b"codex\n")
+        self.write("p/x.jsonl", b"claude\n")
+        self.sync_quiet()
+        self.assertEqual((self.cache / "box" / ".codex" / "sessions" / "x.jsonl").read_bytes(), b"codex\n")
+        self.assertEqual(self.cached("p/x.jsonl").read_bytes(), b"claude\n")
+
+    def test_a_host_with_no_agent_data_is_reported_as_such(self) -> None:
+        shutil_rmtree(self.remote_home / REL)
+        root, fresh, note, warnings = collect.sync_remote_host("box")
+        self.assertEqual((root, fresh, note), (None, False, "no agent data found"))
+
+    def test_sqlite_files_are_copied_when_they_change_and_stale_sidecars_are_removed(self) -> None:
+        db_dir = self.remote_home / ".hermes"
+        db_dir.mkdir()
+        (db_dir / "state.db").write_bytes(b"v1")
+        (db_dir / "state.db-wal").write_bytes(b"wal1")
+        self.write("p/a.jsonl", b"x\n")
+        self.sync_quiet()
+        local = self.cache / "box" / ".hermes"
+        self.assertEqual((local / "state.db").read_bytes(), b"v1")
+        self.assertEqual((local / "state.db-wal").read_bytes(), b"wal1")
+        self.commands.clear()
+        self.sync_quiet()
+        self.assertEqual([c for c in self.commands if "scp" in c], [], "unchanged databases are not copied again")
+        (db_dir / "state.db").write_bytes(b"v2-longer")
+        (db_dir / "state.db-wal").unlink()
+        os.utime(db_dir / "state.db", (1_800_000_000, 1_800_000_000))
+        self.sync_quiet()
+        self.assertEqual((local / "state.db").read_bytes(), b"v2-longer")
+        self.assertFalse((local / "state.db-wal").exists(), "a -wal that is gone on the host must not linger next to a new database")
+
+
+def shutil_rmtree(p: pathlib.Path) -> None:
+    import shutil
+    shutil.rmtree(p, ignore_errors=True)
 
 
 @unittest.skipUnless(os.name == "nt", "runs the PowerShell listing script")

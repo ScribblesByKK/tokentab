@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Download, Moon, RefreshCw, Server, Settings, Sun, Terminal } from 'lucide-react'
-import type { MachineStatus, VendorMeta } from '../types'
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Circle, Download, Loader2, Minus, Moon, RefreshCw, Server, Settings, Sun, Terminal } from 'lucide-react'
+import type { LiveSync, MachineStatus, VendorMeta } from '../types'
 import { relativeTime } from '../utils/format'
+import { buildSyncView, describeLastSync, type StepView } from '../utils/syncSteps'
 
 interface HeaderProps {
   generated: string
@@ -19,6 +20,37 @@ interface HeaderProps {
   refreshNote?: string
   unpricedCount: number
   demo?: boolean
+  /** progress of the sync that is running right now, if any */
+  live?: LiveSync | null
+}
+
+function StepIcon({ status }: { status: StepView['status'] | 'pending' }) {
+  const cls = 'w-3.5 h-3.5 shrink-0'
+  if (status === 'running') return <Loader2 className={`${cls} text-amber-500 animate-spin`} aria-label="running" />
+  if (status === 'done') return <Check className={`${cls} text-emerald-500`} aria-label="done" />
+  if (status === 'warn' || status === 'error') return <AlertTriangle className={`${cls} text-amber-500`} aria-label={status} />
+  if (status === 'skipped') return <Minus className={`${cls} text-stone-300 dark:text-stone-600`} aria-label="skipped" />
+  return <Circle className={`${cls} text-stone-300 dark:text-stone-600`} aria-label="waiting" />
+}
+
+function StepRow({ step }: { step: StepView }) {
+  const muted = step.status === 'pending' || step.status === 'skipped'
+  return (
+    <li className="flex items-start gap-1.5 leading-snug">
+      <span className="mt-[1px]"><StepIcon status={step.status} /></span>
+      <span className="min-w-0">
+        <span className={muted ? 'text-stone-400' : 'text-stone-700 dark:text-stone-200'}>{step.label}</span>
+        {step.detail && step.status !== 'pending' && (
+          <span className="block text-[10px] text-stone-500 dark:text-stone-400 break-words">{step.detail}</span>
+        )}
+        {step.status === 'running' && step.fraction !== undefined && (
+          <span className="block mt-0.5 h-0.5 w-24 rounded bg-stone-100 dark:bg-stone-800 overflow-hidden">
+            <span className="block h-full bg-amber-500" style={{ width: `${Math.round(step.fraction * 100)}%` }} />
+          </span>
+        )}
+      </span>
+    </li>
+  )
 }
 
 export function Header({
@@ -37,14 +69,23 @@ export function Header({
   refreshNote = '',
   unpricedCount,
   demo = false,
+  live = null,
 }: HeaderProps) {
   const [hostOpen, setHostOpen] = useState(false)
+  const [expandOverride, setExpandOverride] = useState<Record<string, boolean>>({})
   const popRef = useRef<HTMLDivElement>(null)
 
   const entries = Object.entries(status)
   const okCount = entries.filter(([, s]) => s.state === 'ok').length
   const warningCount = warnings.length || entries.reduce((sum, [, s]) => sum + (s.warnings?.length ?? 0), 0)
   const hasIssue = okCount < entries.length || warningCount > 0
+
+  // Open the flyout when a sync starts so its steps are visible without hunting for them.
+  useEffect(() => {
+    if (refreshing) setHostOpen(true)
+  }, [refreshing])
+
+  const syncView = refreshing ? buildSyncView(live, Object.keys(status)) : null
 
   useEffect(() => {
     if (!hostOpen) return
@@ -91,21 +132,24 @@ export function Header({
                     : 'border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-stone-900 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
                 }`}
               >
-                {hasIssue ? (
+                {syncView ? (
+                  <Loader2 className="w-3 h-3 text-amber-500 animate-spin" />
+                ) : hasIssue ? (
                   <AlertTriangle className="w-3 h-3 text-amber-500" />
                 ) : (
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                 )}
                 <span className="hidden sm:inline font-medium">
-                  {okCount}/{entries.length} hosts
-                  {warningCount > 0 ? ` · ${warningCount} warn` : ''}
+                  {syncView
+                    ? `Syncing ${Math.min(syncView.done + 1, Math.max(syncView.total, 1))}/${Math.max(syncView.total, 1)}`
+                    : `${okCount}/${entries.length} hosts${warningCount > 0 ? ` · ${warningCount} warn` : ''}`}
                 </span>
                 <span className="text-stone-400">·</span>
-                <span className="text-stone-500 dark:text-stone-400">{relativeTime(generated)}</span>
+                <span className="text-stone-500 dark:text-stone-400">{syncView ? `${Math.round(syncView.fraction * 100)}%` : relativeTime(generated)}</span>
               </button>
 
               {hostOpen && (
-                <div className="absolute left-0 mt-2 w-80 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 shadow-2xl p-3 z-50 text-xs">
+                <div className="absolute left-0 mt-2 w-[22rem] max-w-[92vw] rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 shadow-2xl p-3 z-50 text-xs">
                   <div className="flex items-center justify-between pb-2 mb-2 border-b border-stone-100 dark:border-stone-800">
                     <span className="inline-flex items-center gap-1.5 font-semibold">
                       <Server className="w-3.5 h-3.5 text-stone-400" />
@@ -113,7 +157,59 @@ export function Header({
                     </span>
                     <span className="text-[10px] text-stone-400">{timezone}</span>
                   </div>
-                  <div className="space-y-2">
+                  {syncView && (
+                    <div className="space-y-3" data-testid="sync-live">
+                      <div>
+                        <div className="h-1.5 rounded-full bg-stone-100 dark:bg-stone-800 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-amber-500 to-orange-500 transition-all duration-500"
+                            style={{ width: `${Math.max(4, Math.round(syncView.fraction * 100))}%` }}
+                          />
+                        </div>
+                        <div className="mt-1 text-[10px] text-stone-400">
+                          {syncView.done}/{syncView.total} machines · {refreshNote || 'working…'}
+                        </div>
+                      </div>
+                      {syncView.machines.map(m => {
+                        // Running and troubled machines show their steps; finished ones fold to a one-line summary (click to open).
+                        const expanded = expandOverride[m.machine] ?? (m.state === 'running' || m.state === 'warn' || m.state === 'error')
+                        const summary = m.steps.find(x => x.key === 'fetch' && x.detail)?.detail || m.steps.find(x => x.key === 'index' && x.detail)?.detail || ''
+                        return (
+                          <div key={m.machine}>
+                            <button
+                              type="button"
+                              disabled={m.state === 'queued'}
+                              onClick={() => setExpandOverride(o => ({ ...o, [m.machine]: !expanded }))}
+                              aria-expanded={expanded}
+                              className="w-full flex items-center gap-1.5 font-medium text-left cursor-pointer disabled:cursor-default"
+                            >
+                              <StepIcon status={m.state === 'queued' ? 'pending' : m.state === 'running' ? 'running' : m.state} />
+                              <span className="truncate">{m.machine}</span>
+                              {m.state === 'queued' && <span className="text-[10px] font-normal text-stone-400">waiting</span>}
+                              {m.state !== 'queued' && (expanded ? <ChevronDown className="w-3 h-3 ml-auto text-stone-400" /> : <ChevronRight className="w-3 h-3 ml-auto text-stone-400" />)}
+                            </button>
+                            {m.state !== 'queued' && !expanded && summary && (
+                              <div className="ml-5 text-[10px] text-stone-500 dark:text-stone-400 leading-snug">{summary}</div>
+                            )}
+                            {m.state !== 'queued' && expanded && (
+                              <ul className="mt-1 ml-1 pl-3 border-l border-stone-100 dark:border-stone-800 space-y-1">
+                                {m.steps.map(st => (
+                                  <StepRow key={st.key} step={st} />
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        )
+                      })}
+                      {syncView.report && (
+                        <div className="flex items-center gap-1.5 text-[11px] text-stone-500 dark:text-stone-400">
+                          <StepIcon status={syncView.report.status} />
+                          {syncView.report.detail}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <div className={`space-y-2 ${syncView ? 'hidden' : ''}`}>
                     {entries.map(([machine, info]) => {
                       const ok = info.state === 'ok'
                       return (
@@ -124,6 +220,9 @@ export function Header({
                               {machine}
                             </div>
                             {!ok && <div className="text-[10px] text-amber-600 dark:text-amber-400 pl-3">{info.state}</div>}
+                            {describeLastSync(info) && (
+                              <div className="text-[10px] text-stone-400 pl-3 leading-snug">{describeLastSync(info)}</div>
+                            )}
                             {(info.warnings ?? []).map((w, idx) => (
                               <div key={idx} className="text-[10px] text-amber-600 dark:text-amber-400 pl-3 leading-snug">
                                 {w}

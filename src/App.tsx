@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, BarChart3, Flame, Layers, TrendingUp } from 'lucide-react'
-import type { DatePreset, MetricMode, SpendPayload, TabId, UserOverrides } from './types'
+import type { DatePreset, LiveSync, MetricMode, SpendPayload, TabId, UserOverrides } from './types'
 import {
   addDays,
   daysBetweenInclusive,
@@ -89,6 +89,7 @@ export default function App() {
   const [setupOpen, setSetupOpen] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [refreshNote, setRefreshNote] = useState('')
+  const [live, setLive] = useState<LiveSync | null>(null)
 
   const today = toIsoDate(new Date())
   const currentYm = today.slice(0, 7)
@@ -165,6 +166,7 @@ export default function App() {
       const stRes = await fetch('./api/status', { cache: 'no-store' })
       if (!stRes.ok) break
       const st = await stRes.json()
+      setLive({ running: !!st.running, machines: st.machines ?? [], steps: st.steps ?? {} })
       if (st.running) {
         const secs = st.lastStarted
           ? Math.max(0, Math.floor((Date.now() - new Date(st.lastStarted).getTime()) / 1000))
@@ -187,8 +189,15 @@ export default function App() {
   const triggerSync = useCallback(async () => {
     if (refreshing) return
     if (DEMO) {
-      await fetchData(true)
-      setRefreshNote('Demo data is invented; in your own install this pulls from every machine')
+      const { runDemoSync } = await import('./demo/simulateSync')
+      setRefreshing(true)
+      try {
+        await runDemoSync(next => setLive(next), note => setRefreshNote(note))
+        await fetchData(true)
+        setRefreshNote('Demo sync finished. In your own install this pulls from every machine')
+      } finally {
+        setRefreshing(false)
+      }
       return
     }
     setRefreshing(true)
@@ -212,6 +221,15 @@ export default function App() {
     }
   }, [refreshing, fetchData, pollSyncUntilDone])
 
+  // Demo only: ?sync=1 starts the pretend sync on load, so the machine flyout can be linked to or captured mid-way.
+  // (Read on first render: the effect that mirrors filters into the URL rewrites the query string and drops unknown keys.)
+  const autoSync = useRef(__DEMO__ && new URLSearchParams(window.location.search).has('sync'))
+  useEffect(() => {
+    if (!autoSync.current || !payload) return
+    autoSync.current = false
+    void triggerSync()
+  }, [payload, triggerSync])
+
   // Resume live progress indicator if page is reloaded mid-sync
   useEffect(() => {
     fetchData()
@@ -220,6 +238,7 @@ export default function App() {
       .then(r => (r.ok ? r.json() : null))
       .then(st => {
         if (st?.running) {
+          setLive({ running: true, machines: st.machines ?? [], steps: st.steps ?? {} })
           setRefreshing(true)
           setRefreshNote(st.progress || 'Syncing…')
           pollSyncUntilDone().finally(() => setRefreshing(false))
@@ -510,6 +529,7 @@ export default function App() {
         refreshNote={refreshNote}
         unpricedCount={derived.unpricedModels.length}
         demo={DEMO}
+        live={live}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 flex flex-col gap-4">

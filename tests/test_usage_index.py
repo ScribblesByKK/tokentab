@@ -92,6 +92,19 @@ class TestUsageIndex(unittest.TestCase):
         self.update()
         self.assertEqual(self.tokens(), 10)
 
+    def test_a_message_survives_when_the_log_that_held_it_first_is_pruned(self) -> None:
+        # A resumed session copies earlier messages into a new log. If the original is pruned, the copy must still count
+        # (ccusage reads the surviving file), even though the index first saw the message in the original.
+        old, new = self.log("old.jsonl"), self.log("new.jsonl")
+        old.write_bytes(line("dup", "2026-01-01T10:00:00+00:00", toks=10))
+        self.update()
+        new.write_bytes(line("dup", "2026-01-01T10:00:00+00:00", toks=10) + line("fresh", "2026-01-02T10:00:00+00:00", toks=1))
+        self.update()
+        self.assertEqual(self.tokens(), 11)
+        old.unlink()
+        self.update()
+        self.assertEqual(self.tokens(), 11)
+
     def test_machines_are_kept_apart(self) -> None:
         self.log().write_bytes(line("a", "2026-01-01T10:00:00+00:00"))
         self.update("one")
@@ -146,6 +159,110 @@ class TestUsageIndex(unittest.TestCase):
         self.assertEqual(self.tokens(), 0)
         self.update()
         self.assertEqual(self.tokens(), 10)
+
+
+def normalise(agg: dict) -> dict:
+    """Aggregates in a form two indexes can be compared by."""
+    return {
+        "hourly": sorted(agg["hourly"]),
+        "pdm": {k: dict(v) for k, v in agg["pdm_cwd_tokens"].items()},
+        "sess": {k: dict(v) for k, v in agg["sess_cwd_tokens"].items()},
+        "dir_cwds": {k: dict(v) for k, v in agg["dir_cwds"].items()},
+        "titles": dict(agg["sess_titles"]),
+        "branches": {k: dict(v) for k, v in agg["sess_branches"].items()},
+        "efforts": {k: dict(v) for k, v in agg["sess_efforts"].items()},
+        "all_cwds": sorted(agg["all_cwds"]),
+    }
+
+
+class TestIncrementalEqualsFullRead(unittest.TestCase):
+    """Whatever happens to the logs between runs, the incremental index must answer exactly as one built from scratch."""
+
+    PROJECTS = ("-work-api", "-work-web", "-home-me")
+    CWDS = ("/work/api", "/work/web", "/home/me", "/work/api/.claude/worktrees/x")
+
+    def make_line(self, rnd, sid: str, cwd: str, day: int, counter: list[int], dup_pool: list[bytes]) -> bytes:
+        kind = rnd.random()
+        if kind < 0.1:
+            return (json.dumps({"type": "ai-title", "aiTitle": f"title {sid} {counter[0]}", "sessionId": sid}) + "\n").encode()
+        if kind < 0.18 and dup_pool:
+            return rnd.choice(dup_pool)           # the same message, copied into another log (resumed session)
+        counter[0] += 1
+        ts = f"2026-02-{day:02d}T{rnd.randrange(24):02d}:{rnd.randrange(60):02d}:00+00:00"
+        extra = {}
+        if rnd.random() < 0.5:
+            extra["gitBranch"] = rnd.choice(["main", "feat/x", "HEAD"])
+        if rnd.random() < 0.3:
+            extra["effort"] = rnd.choice(["low", "high"])
+        b = line(f"m{counter[0]}", ts, toks=rnd.randrange(0, 400), cwd=rnd.choice([cwd, cwd, ""]), sid=sid, extra=extra)
+        if rnd.random() < 0.3:
+            dup_pool.append(b)
+        return b
+
+    def run_sequence(self, seed: int, steps: int = 70) -> None:
+        import random
+        rnd = random.Random(seed)
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            pdir = base / "projects"
+            for p in self.PROJECTS:
+                (pdir / p).mkdir(parents=True)
+            idx = usage_index.UsageIndex(base / "inc.db")
+            counter, dup_pool, clock = [0], [], [1_000]
+            try:
+                for step in range(steps):
+                    files = sorted(pdir.rglob("*.jsonl"))
+                    op = rnd.choice(["create", "create", "append", "append", "append", "partial", "rewrite", "delete", "touch", "none"])
+                    if op == "create" or not files:
+                        proj = rnd.choice(self.PROJECTS)
+                        name = f"s{rnd.randrange(10_000)}.jsonl"
+                        sub = pdir / proj / (name if rnd.random() < 0.8 else f"sub/{name}")
+                        sub.parent.mkdir(parents=True, exist_ok=True)
+                        sid = sub.stem
+                        data = b"".join(self.make_line(rnd, sid, rnd.choice(self.CWDS), rnd.randrange(1, 28), counter, dup_pool) for _ in range(rnd.randrange(1, 9)))
+                        sub.write_bytes(data)
+                        clock[0] += 1
+                        os.utime(sub, ns=(clock[0] * 10**9, clock[0] * 10**9))
+                    else:
+                        f = rnd.choice(files)
+                        sid = f.stem
+                        if op == "append":
+                            with f.open("ab") as fh:
+                                fh.write(b"".join(self.make_line(rnd, sid, rnd.choice(self.CWDS), rnd.randrange(1, 28), counter, dup_pool) for _ in range(rnd.randrange(1, 6))))
+                        elif op == "partial":                         # a writer caught mid-line, finished by a later append
+                            half = self.make_line(rnd, sid, rnd.choice(self.CWDS), 5, counter, dup_pool)
+                            cut = rnd.randrange(1, len(half))
+                            with f.open("ab") as fh:
+                                fh.write(half[:cut])
+                            clock[0] += 1
+                            os.utime(f, ns=(clock[0] * 10**9, clock[0] * 10**9))
+                            idx.update("m", pdir, parse_ts, strip)
+                            with f.open("ab") as fh:
+                                fh.write(half[cut:])
+                        elif op == "rewrite":
+                            f.write_bytes(b"".join(self.make_line(rnd, sid, rnd.choice(self.CWDS), rnd.randrange(1, 28), counter, dup_pool) for _ in range(rnd.randrange(1, 7))))
+                        elif op == "delete":
+                            f.unlink()
+                        if op != "delete":
+                            clock[0] += 1
+                            os.utime(f, ns=(clock[0] * 10**9, clock[0] * 10**9))
+                    idx.update("m", pdir, parse_ts, strip)
+                    if step % 5 == 0 or step == steps - 1:
+                        fresh = usage_index.UsageIndex(base / f"fresh-{seed}-{step}.db")
+                        try:
+                            fresh.update("m", pdir, parse_ts, strip)
+                            for since in (None, "2026-02-10"):
+                                self.assertEqual(normalise(idx.aggregates("m", since)), normalise(fresh.aggregates("m", since)),
+                                                 f"seed {seed} step {step} op {op} since {since}")
+                        finally:
+                            fresh.close()
+            finally:
+                idx.close()
+
+    def test_random_histories_match_a_fresh_read(self) -> None:
+        for seed in range(8):
+            with self.subTest(seed=seed):
+                self.run_sequence(seed)
 
 
 if __name__ == "__main__":

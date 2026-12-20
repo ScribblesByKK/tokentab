@@ -33,7 +33,49 @@ _state = {
     "progress": "",
     "lastSummary": "",
     "lastError": "",
+    "machines": [],   # machines in the order collect.py will work through them
+    "steps": {},      # machine -> step -> {status, detail, ...}: what the running (or last) sync is doing
 }
+
+PROGRESS_PREFIX = "@@tt "
+_STEP_FIELDS = ("n", "of", "bytes", "files", "parsed", "appended", "asked", "total")
+
+
+def apply_progress_event(state: dict, line: str) -> bool:
+    """Fold one "@@tt {json}" line from collect.py into state["machines"] / state["steps"].
+
+    Returns True if the line was a progress event (even a malformed one), so callers keep it out of the log text."""
+    if not line.startswith(PROGRESS_PREFIX):
+        return False
+    try:
+        ev = json.loads(line[len(PROGRESS_PREFIX):])
+    except ValueError:
+        return True
+    if not isinstance(ev, dict):
+        return True
+    if ev.get("t") == "plan" and isinstance(ev.get("machines"), list):
+        state["machines"] = [str(m)[:80] for m in ev["machines"]][:64]
+        return True
+    if ev.get("t") != "step":
+        return True
+    machine, step, status = str(ev.get("machine", ""))[:80], str(ev.get("step", ""))[:24], str(ev.get("status", ""))
+    if not machine or not step or status not in ("running", "done", "warn", "error", "skipped"):
+        return True
+    steps = state.setdefault("steps", {}).setdefault(machine, {})
+    cur = steps.setdefault(step, {})
+    now = _now_iso()
+    if status == "running" and cur.get("status") not in ("running",):
+        cur["startedAt"] = now
+    cur["status"] = status
+    cur["detail"] = str(ev.get("detail", ""))[:200]
+    for k in _STEP_FIELDS:
+        if isinstance(ev.get(k), (int, float)):
+            cur[k] = ev[k]
+    if status != "running":
+        cur["finishedAt"] = now
+    if status == "running":
+        state["progress"] = f"{machine}: {cur['detail']}"[:120] if machine != "*" else cur["detail"][:120]
+    return True
 
 
 CONFIG_FILE = pathlib.Path(os.environ.get("CONFIG_PATH", str(HERE / "config.json")))
@@ -280,7 +322,7 @@ def _now_iso() -> str:
 
 def _run_collect() -> None:
     try:
-        env = dict(os.environ, PYTHONUNBUFFERED="1")
+        env = dict(os.environ, PYTHONUNBUFFERED="1", TOKENTAB_PROGRESS="1")
         extra_path = os.environ.get("EXTRA_PATH", "")  # e.g. a node install dir, so collect.py can find npx
         if extra_path:
             env["PATH"] = f"{extra_path}{os.pathsep}{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
@@ -303,12 +345,18 @@ def _run_collect() -> None:
             ln = raw_line.strip()
             if not ln:
                 continue
+            with _lock:
+                if apply_progress_event(_state, ln):
+                    continue
             lines.append(ln)
             if not ln.startswith("Using ccusage:"):
                 with _lock:
                     _state["progress"] = ln[:120]
         rc = proc.wait(timeout=600)
         err_thread.join(timeout=5)
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe:
+                pipe.close()
         stderr_out = "".join(err_chunks)
         summary = next((ln for ln in reversed(lines) if ln.startswith("Done:")), lines[-1] if lines else "")
         with _lock:
@@ -333,6 +381,8 @@ def _start_refresh() -> tuple[bool, dict]:
             return False, dict(_state)
         _state["running"] = True
         _state["progress"] = "Starting sync…"
+        _state["machines"] = []
+        _state["steps"] = {}
         _state["lastStarted"] = _now_iso()
         _state["lastError"] = ""
         snapshot = dict(_state)

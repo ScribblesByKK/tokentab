@@ -18,11 +18,51 @@ export interface ModelRate {
   cacheWrite: number
 }
 
+export interface SyncSummary {
+  listed: number
+  unchanged: number
+  new: number
+  changed: number
+  extended: number
+  bytes: number
+  seconds: number
+  at: string
+}
+
+export interface IndexSummary {
+  files: number
+  parsed: number
+  appended: number
+  unreadable: number
+  bytes: number
+}
+
 export interface MachineStatus {
   state: string
   fresh: boolean
   vendors: string[]
   warnings?: string[]
+  sync?: SyncSummary
+  index?: IndexSummary
+}
+
+export type StepStatus = 'running' | 'done' | 'warn' | 'error' | 'skipped'
+
+export interface StepState {
+  status: StepStatus
+  detail: string
+  n?: number
+  of?: number
+  bytes?: number
+  startedAt?: string
+  finishedAt?: string
+}
+
+/** What GET /api/status reports while (and just after) a sync runs. */
+export interface LiveSync {
+  running: boolean
+  machines: string[]
+  steps: Record<string, Record<string, StepState>>
 }
 
 export interface DailyRow {

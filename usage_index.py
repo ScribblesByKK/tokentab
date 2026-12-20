@@ -16,7 +16,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from typing import Callable
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 TAIL_CHECK = 64   # bytes before the parse offset that must be unchanged for an append-only update
 
 SCHEMA = """
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS files (
 CREATE TABLE IF NOT EXISTS events (
   fid INTEGER NOT NULL, machine TEXT NOT NULL, mid TEXT, date TEXT NOT NULL, wd INTEGER NOT NULL, hour INTEGER NOT NULL,
   model TEXT NOT NULL, toks INTEGER NOT NULL, cwd TEXT NOT NULL, sid TEXT NOT NULL, proj TEXT NOT NULL);
-CREATE UNIQUE INDEX IF NOT EXISTS ev_mid ON events (machine, mid) WHERE mid IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ev_mid ON events (machine, mid) WHERE mid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ev_fid ON events (fid);
 CREATE INDEX IF NOT EXISTS ev_date ON events (machine, date);
 CREATE TABLE IF NOT EXISTS sess_meta (fid INTEGER NOT NULL, sid TEXT NOT NULL, kind TEXT NOT NULL, val TEXT NOT NULL, n INTEGER NOT NULL);
@@ -194,7 +194,7 @@ class UsageIndex:
                 self.db.execute("UPDATE files SET size=?, mtime_ns=?, offset=?, tail=?, head=?, present=1 WHERE id=?",
                                 (st.st_size, mtime_ns, parsed.end, tail, self._head(jf), fid))
             self.db.executemany(
-                "INSERT OR IGNORE INTO events(fid, machine, mid, date, wd, hour, model, toks, cwd, sid, proj) "
+                "INSERT INTO events(fid, machine, mid, date, wd, hour, model, toks, cwd, sid, proj) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 [(fid, machine, e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], proj) for e in parsed.events])
             rows = [(fid, sid, "title", t, 0) for sid, t in parsed.titles.items()]
@@ -232,21 +232,33 @@ class UsageIndex:
         q = self.db
         since = since_iso or ""
         out: dict = {}
+        # One row per message id (a resumed session copies earlier messages into a new file), counting only logs that
+        # are still on disk, exactly as ccusage sees them. Computed here rather than at insert time so that a log
+        # leaving the disk (or being re-read) cannot take a message with it that another log still holds.
+        q.execute("CREATE TEMP TABLE IF NOT EXISTS winners (rid INTEGER PRIMARY KEY)")
+        q.execute("DELETE FROM winners")
+        # When copies disagree about project/cwd, the log with the lowest path wins, so the answer never depends on the
+        # order logs were first read in.
+        q.execute("INSERT INTO winners SELECT rid FROM (SELECT e.rowid AS rid, ROW_NUMBER() OVER "
+                  "(PARTITION BY e.mid ORDER BY f.path, e.rowid) AS rn FROM events e JOIN files f ON f.id=e.fid "
+                  "WHERE e.machine=? AND f.present=1 AND e.mid IS NOT NULL) WHERE rn=1", (machine,))
+        q.execute("INSERT INTO winners SELECT e.rowid FROM events e JOIN files f ON f.id=e.fid "
+                  "WHERE e.machine=? AND f.present=1 AND e.mid IS NULL", (machine,))
         out["hourly"] = [
             ((d, wd, h), toks, n) for d, wd, h, toks, n in q.execute(
-                "SELECT e.date, e.wd, e.hour, SUM(e.toks), COUNT(*) FROM events e JOIN files f ON f.id=e.fid "
-                "WHERE e.machine=? AND f.present=1 AND e.date>=? GROUP BY e.date, e.wd, e.hour", (machine, since))]
+                "SELECT e.date, e.wd, e.hour, SUM(e.toks), COUNT(*) FROM events e JOIN winners w ON w.rid=e.rowid "
+                "WHERE e.date>=? GROUP BY e.date, e.wd, e.hour", (since,))]
         pdm: dict[tuple[str, str, str], Counter] = defaultdict(Counter)
         for proj, d, model, cwd, toks in q.execute(
-                "SELECT e.proj, e.date, e.model, e.cwd, SUM(e.toks) FROM events e JOIN files f ON f.id=e.fid "
-                "WHERE e.machine=? AND f.present=1 AND e.date>=? AND e.cwd!='' AND e.toks>0 AND e.model!='' "
-                "GROUP BY e.proj, e.date, e.model, e.cwd", (machine, since)):
+                "SELECT e.proj, e.date, e.model, e.cwd, SUM(e.toks) FROM events e JOIN winners w ON w.rid=e.rowid "
+                "WHERE e.date>=? AND e.cwd!='' AND e.toks>0 AND e.model!='' "
+                "GROUP BY e.proj, e.date, e.model, e.cwd", (since,)):
             pdm[(proj, d, model)][cwd] += toks
         sess: dict[str, Counter] = defaultdict(Counter)
         for sid, cwd, toks in q.execute(
-                "SELECT e.sid, e.cwd, SUM(e.toks) FROM events e JOIN files f ON f.id=e.fid "
-                "WHERE e.machine=? AND f.present=1 AND e.date>=? AND e.cwd!='' AND e.toks>0 AND e.sid!='' "
-                "GROUP BY e.sid, e.cwd", (machine, since)):
+                "SELECT e.sid, e.cwd, SUM(e.toks) FROM events e JOIN winners w ON w.rid=e.rowid "
+                "WHERE e.date>=? AND e.cwd!='' AND e.toks>0 AND e.sid!='' "
+                "GROUP BY e.sid, e.cwd", (since,)):
             sess[sid][cwd] += toks
         dir_cwds: dict[str, Counter] = defaultdict(Counter)
         for proj, cwd, n in q.execute(
