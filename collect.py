@@ -585,6 +585,7 @@ class OriginResolver:
         self.aliases = aliases
         self.cache: dict[str, str | None] = {}
         self.common_dirs: dict[str, str] = {}
+        self.checked: dict[str, float] = {}   # key -> when we last asked git (a git origin almost never changes)
         self.origins_by_project: dict[str, str] = {}
         self.worktrees_by_project: dict[str, set[str]] = defaultdict(set)
         if ORIGINS_CACHE_PATH.exists():
@@ -593,6 +594,7 @@ class OriginResolver:
                 if isinstance(raw, dict) and ("origins" in raw or "commonDirs" in raw):
                     self.cache = raw.get("origins", {})
                     self.common_dirs = raw.get("commonDirs", {})
+                    self.checked = {k: float(v) for k, v in raw.get("checked", {}).items()}
                 else:
                     self.cache = raw
             except Exception as e:
@@ -605,7 +607,7 @@ class OriginResolver:
     def save(self) -> None:
         ORIGINS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
         ORIGINS_CACHE_PATH.write_text(
-            json.dumps({"origins": self.cache, "commonDirs": self.common_dirs}, indent=2, sort_keys=True)
+            json.dumps({"origins": self.cache, "commonDirs": self.common_dirs, "checked": self.checked}, indent=2, sort_keys=True)
         )
 
     def _resolve_local_batch(self, cwds: set[str]) -> None:
@@ -643,10 +645,11 @@ class OriginResolver:
             except Exception:
                 pass
 
-    def _resolve_remote_batch(self, host: str, cwds: set[str]) -> None:
+    def _resolve_remote_batch(self, host: str, cwds: set[str]) -> bool:
+        """Ask the host for the git origin of each path. Returns True if the host answered."""
         paths = sorted({clean_path_str(c) for c in cwds if clean_path_str(c)})
         if not paths:
-            return
+            return True
         # PowerShell batch query (Windows remotes)
         ps_items = ",".join(ps_quote(p) for p in paths)
         ps_cmd = (
@@ -680,7 +683,7 @@ class OriginResolver:
         except Exception:
             pass
         if ok:
-            return
+            return True
         # POSIX shell fallback (Linux/macOS remotes)
         sh_parts = []
         for p in paths:
@@ -703,16 +706,37 @@ class OriginResolver:
                         self.cache[self._key(host, p)] = u or None
                         if g:
                             self.common_dirs[self._key(host, p)] = g
+                return True
         except Exception:
             pass
+        return False
+
+    # A path with a known origin is re-asked weekly; one without (or one that has vanished) daily, in case a remote was added.
+    TTL_KNOWN_S = 7 * 86400
+    TTL_UNKNOWN_S = 86400
+
+    def _stale(self, machine: str, cwd: str, now: float) -> bool:
+        k = self._key(machine, cwd)
+        at = self.checked.get(k)
+        if at is None:
+            return True
+        return now - at > (self.TTL_KNOWN_S if self.cache.get(k) else self.TTL_UNKNOWN_S)
 
     def resolve_batch(self, machine: str, cwds: set[str], host_online: bool = True) -> None:
-        if not cwds:
+        """Resolve git origins for paths we have not asked about recently; the rest come from the cache."""
+        now = time.time()
+        todo = {c for c in cwds if clean_path_str(c) and self._stale(machine, c, now)}
+        if not todo:
             return
         if machine == self.local_name:
-            self._resolve_local_batch(cwds)
+            self._resolve_local_batch(todo)
         elif host_online:
-            self._resolve_remote_batch(machine, cwds)
+            if not self._resolve_remote_batch(machine, todo):
+                return
+        else:
+            return
+        for c in todo:
+            self.checked[self._key(machine, c)] = now
 
     def _lookup_cached(self, store: dict, machine: str, cwd: str):
         c = clean_path_str(cwd)
