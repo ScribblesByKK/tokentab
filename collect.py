@@ -154,9 +154,12 @@ def unpack_tar_stream(stream, dest: pathlib.Path, max_bytes: int = PULL_MAX_BYTE
                 if src is None:
                     continue
                 part = target.with_name(target.name + ".part")
-                with src, open(part, "wb") as out:
-                    shutil.copyfileobj(src, out, 1 << 20)
-                os.replace(part, target)
+                try:
+                    with src, open(part, "wb") as out:
+                        shutil.copyfileobj(src, out, 1 << 20)
+                    os.replace(part, target)
+                finally:
+                    part.unlink(missing_ok=True)
                 stats["files"] += 1
                 stats["bytes"] += m.size
                 if written is not None:
