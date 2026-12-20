@@ -40,3 +40,26 @@ test('running it twice, or with nothing saved, changes nothing', () => {
   assert.equal(migrateLegacyStorage(s), 0)
   assert.deepEqual(s.keys(), ['tokentab_ts_stack'])
 })
+
+import { readPalette, readThemePref, resolveDark } from '../src/utils/storage.ts'
+
+test('theme preference: forced > saved > follow the device', () => {
+  const store = (v: string | null) => ({ getItem: () => v })
+  assert.equal(readThemePref(store(null)), 'system')
+  assert.equal(readThemePref(store('dark')), 'dark')
+  assert.equal(readThemePref(store('nonsense')), 'system')
+  assert.equal(readThemePref(store('dark'), 'light'), 'light')
+  assert.equal(readThemePref(store('dark'), 'bogus'), 'dark')
+  assert.equal(resolveDark('system', true), true)
+  assert.equal(resolveDark('system', false), false)
+  assert.equal(resolveDark('light', true), false)
+  assert.equal(resolveDark('dark', false), true)
+})
+
+test('palette preference defaults to standard and only accepts the two known values', () => {
+  const store = (v: string | null) => ({ getItem: () => v })
+  assert.equal(readPalette(store(null)), 'standard')
+  assert.equal(readPalette(store('cvd')), 'cvd')
+  assert.equal(readPalette(store('rainbow')), 'standard')
+  assert.equal(readPalette(store('cvd'), 'standard'), 'standard')
+})

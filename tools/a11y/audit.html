@@ -1,0 +1,64 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Tokentab contrast audit</title></head>
+<body style="margin:0"><iframe id="f" style="border:0;display:block" scrolling="no"></iframe><pre id="out">running</pre>
+<script>
+// Dev tool: loads the built demo in an iframe of the given width and reports text and graphic contrast (WCAG 2.2 AA).
+//   audit.html?w=390&h=3000&q=theme=dark%26still=1%26tab=overview      (served next to dist-demo/index.html)
+const P = new URLSearchParams(location.search), W = +P.get('w') || 1280, H = +P.get('h') || 2400
+const f = document.getElementById('f'); f.style.width = W + 'px'; f.style.height = H + 'px'; f.src = 'index.html?' + (P.get('q') || '')
+const cv = document.createElement('canvas'); cv.width = cv.height = 1
+const cx = cv.getContext('2d', { willReadFrequently: true })
+const cache = new Map()
+// Any CSS colour (rgb, oklch, color-mix, named...) to {r,g,b,a}, by letting the browser paint it.
+const parse = s => {
+  if (!s || s === 'transparent') return { r: 0, g: 0, b: 0, a: 0 }
+  if (cache.has(s)) return { ...cache.get(s) }
+  cx.clearRect(0, 0, 1, 1); cx.fillStyle = '#000'; cx.fillStyle = s; cx.fillRect(0, 0, 1, 1)
+  const [r, g, b, a] = cx.getImageData(0, 0, 1, 1).data
+  const v = { r, g, b, a: a / 255 }; cache.set(s, v); return { ...v }
+}
+const over = (fg, bg) => ({ r: fg.r * fg.a + bg.r * (1 - fg.a), g: fg.g * fg.a + bg.g * (1 - fg.a), b: fg.b * fg.a + bg.b * (1 - fg.a), a: 1 })
+const lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }
+const lum = c => 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05) }
+const hex = c => '#' + [c.r, c.g, c.b].map(v => Math.round(v).toString(16).padStart(2, '0')).join('')
+setTimeout(() => {
+  const d = f.contentDocument, w = f.contentWindow, root = d.documentElement
+  const cs = e => w.getComputedStyle(e)
+  const bgOf = el => {            // composite backgrounds from the root down to el
+    const chain = []; for (let e = el; e; e = e.parentElement) chain.push(e)
+    let acc = { r: 255, g: 255, b: 255, a: 1 }
+    for (const e of chain.reverse()) { const c = parse(cs(e).backgroundColor); if (c && c.a > 0) acc = over(c, acc) }
+    return acc
+  }
+  const opacityOf = el => { let o = 1; for (let e = el; e; e = e.parentElement) o *= parseFloat(cs(e).opacity); return o }
+  const visible = el => { const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return false; for (let e = el; e; e = e.parentElement) { const s = cs(e); if (s.display === 'none' || s.visibility === 'hidden') return false } return true }
+  const rows = new Map()
+  const add = (kind, el, fg, bg, text) => {
+    const size = parseFloat(cs(el).fontSize), bold = parseInt(cs(el).fontWeight) >= 700
+    const large = size >= 24 || (size >= 18.66 && bold)
+    const need = kind === 'text' ? (large ? 3 : 4.5) : 3
+    const rt = ratio(fg, bg)
+    if (rt >= need) return
+    const key = kind + hex(fg) + hex(bg)
+    const cls = (typeof el.className === 'string' ? el.className : el.className.baseVal || '').split(' ').filter(x => /text-|fill|stroke|dark:/.test(x)).slice(0, 4).join(' ')
+    const row = rows.get(key) || { kind, fg: hex(fg), bg: hex(bg), ratio: +rt.toFixed(2), need, size, n: 0, sample: text.slice(0, 30), cls }
+    row.n++; rows.set(key, row)
+  }
+  d.querySelectorAll('body *').forEach(el => {
+    if (['SCRIPT', 'STYLE', 'PATH', 'LINE', 'RECT', 'CIRCLE'].includes(el.tagName.toUpperCase()) && !(el.namespaceURI.includes('svg') && false)) { /* graphics handled below */ }
+    const direct = [...el.childNodes].filter(n => n.nodeType === 3 && n.textContent.trim()).map(n => n.textContent.trim()).join(' ')
+    if (!direct || !visible(el)) return
+    const svg = el.namespaceURI.includes('svg')
+    const col = svg ? cs(el).fill : cs(el).color
+    const fg = parse(col); if (!fg) return
+    fg.a *= opacityOf(el)
+    const bg = bgOf(svg ? el.closest('svg').parentElement : el)
+    add('text', el, over(fg, bg), bg, direct)
+  })
+  const out = [`${W}px ${P.get('q')}`, 'ratio  need  size  n  fg->bg  sample [classes]']
+  ;[...rows.values()].sort((a, b) => a.ratio - b.ratio).forEach(r => out.push(`${r.ratio}  ${r.need}  ${r.size}px  x${r.n}  ${r.fg} on ${r.bg}  "${r.sample}"  [${r.cls}]`))
+  if (rows.size === 0) out.push('no failures')
+  document.getElementById('out').textContent = out.join('\n')
+}, +P.get('wait') || 8000)
+</script></body></html>

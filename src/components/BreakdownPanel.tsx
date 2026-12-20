@@ -3,7 +3,8 @@ import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, 
 import { GitBranch, Search } from 'lucide-react'
 import type { DailyRow, MetricMode, SessionRow, VendorMeta } from '../types'
 import { fmtPct, fmtTokens, fmtUsd, fmtUsdCompact, relativeTime } from '../utils/format'
-import { hashColor } from '../utils/pricing'
+import { hashIndex } from '../utils/pricing'
+import { useTheme } from '../theme/ThemeContext'
 import { ChartTooltip } from './ChartTooltip'
 
 interface BreakdownPanelProps {
@@ -156,7 +157,7 @@ function BreakdownCard({
                     className="h-full rounded-full transition-all"
                     style={{
                       width: `${Math.max(val > 0 ? 2 : showTokenShare && item.tokens > 0 ? 2 : 0, pct || (showTokenShare ? tokShare * 100 : 0))}%`,
-                      backgroundColor: item.color ?? '#d97706',
+                      backgroundColor: item.color ?? 'var(--accent)',
                       opacity: item.unpriced && item.cost === 0 && metric === 'cost' ? 0.45 : 1,
                     }}
                   />
@@ -186,6 +187,7 @@ export function BreakdownPanel({
 }: BreakdownPanelProps) {
   const [search, setSearch] = useState('')
 
+  const { roles: R, series } = useTheme()
   const byVendor = useMemo(
     () => aggregate(rows, r => r.vendor, k => vendorMap.get(k)?.label ?? k, k => vendorMap.get(k)?.color),
     [rows, vendorMap],
@@ -204,12 +206,12 @@ export function BreakdownPanel({
     [rows, projectOrigins, projectWorktrees],
   )
   const byModel = useMemo(
-    () => aggregate(rows, r => r.model, k => k, k => hashColor(k)),
-    [rows],
+    () => aggregate(rows, r => r.model, k => k, k => series(hashIndex(k))),
+    [rows, series],
   )
   const byMachine = useMemo(
-    () => aggregate(rows, r => r.machine, k => k, k => hashColor(k)),
-    [rows],
+    () => aggregate(rows, r => r.machine, k => k, k => series(hashIndex(k))),
+    [rows, series],
   )
 
   const paretoData = useMemo(() => {
@@ -246,8 +248,8 @@ export function BreakdownPanel({
       .slice(0, compact ? 8 : 40)
   }, [sessions, search, metric, compact])
 
-  const gridColor = dark ? '#292524' : '#f5f5f4'
-  const axisColor = '#78716c'
+  const gridColor = R.grid
+  const axisColor = R.axis
 
   return (
     <div className="flex flex-col gap-4">
@@ -300,8 +302,8 @@ export function BreakdownPanel({
                     />
                   )}
                 />
-                <Bar yAxisId="left" dataKey="value" name={metric === 'cost' ? 'Cost' : 'Tokens'} fill="#d97706" radius={[4, 4, 0, 0]} maxBarSize={42} />
-                <Line yAxisId="right" type="monotone" dataKey="cumPct" name="Cumulative %" stroke="#3b82f6" strokeWidth={2} dot={{ r: 3 }} />
+                <Bar yAxisId="left" dataKey="value" name={metric === 'cost' ? 'Cost' : 'Tokens'} fill={R.accent} radius={[4, 4, 0, 0]} maxBarSize={42} />
+                <Line yAxisId="right" type="monotone" dataKey="cumPct" name="Cumulative %" stroke={R.secondary} strokeWidth={2} strokeDasharray="5 3" dot={{ r: 3 }} />
               </ComposedChart>
             </ResponsiveContainer>
           </div>
@@ -376,7 +378,7 @@ export function BreakdownPanel({
                       </td>
                       <td className="py-2.5 pr-3 whitespace-nowrap">
                         <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: vm?.color ?? '#78716c' }} />
+                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: vm?.color ?? R.other }} />
                           {vm?.label ?? s.vendor}
                         </span>
                       </td>

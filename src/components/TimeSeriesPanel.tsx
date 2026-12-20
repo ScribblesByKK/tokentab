@@ -14,7 +14,7 @@ import {
 import type { DailyRow, DateRange, Granularity, HourlyRow, MetricMode, StackBy, VendorMeta } from '../types'
 import { daysBetweenInclusive, eachDate, shortDateLabel, weekStartIso } from '../utils/date'
 import { fmtTokens, fmtUsd, fmtUsdCompact } from '../utils/format'
-import { seriesColor } from '../utils/pricing'
+import { useTheme } from '../theme/ThemeContext'
 import { ChartTooltip } from './ChartTooltip'
 import { usePersistedState } from '../utils/storage'
 
@@ -185,8 +185,9 @@ export function TimeSeriesPanel({
     return stackBy === 'vendor' ? (vendorMap.get(k)?.label ?? k) : k
   }
   const formatVal = (v: number) => (metric === 'cost' ? fmtUsd(v) : fmtTokens(v))
-  const axisColor = '#78716c'
-  const gridColor = dark ? '#292524' : '#f5f5f4'
+  const { roles: R, series } = useTheme()
+  const axisColor = R.axis
+  const gridColor = R.grid
 
   return (
     <div className="card p-4 sm:p-5">
@@ -211,7 +212,7 @@ export function TimeSeriesPanel({
                 onClick={() => setGranularity(g)}
                 className={`px-2.5 py-1 capitalize cursor-pointer transition ${
                   granularity === g
-                    ? 'bg-stone-900 text-white dark:bg-amber-500 dark:text-stone-950 font-medium'
+                    ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900 font-medium'
                     : 'text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
                 }`}
               >
@@ -293,9 +294,9 @@ export function TimeSeriesPanel({
                   />
                 )}
               />
-              <Legend formatter={val => <span className="text-xs text-stone-600 dark:text-stone-300">{labelFor(String(val))}</span>} />
+              <Legend formatter={val => <span className="text-xs text-stone-700 dark:text-stone-200">{labelFor(String(val))}</span>} />
               {seriesKeys.map((k, i) => {
-                const col = k === 'Other' ? '#a8a29e' : seriesColor(k, i, vendorMap)
+                const col = k === 'Other' ? R.other : (vendorMap.get(k)?.color ?? series(i))
                 return cumulative ? (
                   <Area
                     key={k}
@@ -322,7 +323,7 @@ export function TimeSeriesPanel({
                 <Line
                   type="monotone"
                   dataKey="__prev__"
-                  stroke="#3b82f6"
+                  stroke={R.secondary}
                   strokeWidth={2}
                   strokeDasharray="4 4"
                   dot={false}

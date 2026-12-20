@@ -17,6 +17,7 @@ export const PAGES = [
   ['how-it-works', 'How it works'],
   ['pricing', 'Pricing and accuracy'],
   ['configuration', 'Configuration'],
+  ['accessibility', 'Accessibility and colour'],
   ['troubleshooting', 'Troubleshooting'],
 ]
 

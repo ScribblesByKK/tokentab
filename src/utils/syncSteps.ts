@@ -104,3 +104,66 @@ export function describeLastSync(status: MachineStatus | undefined): string {
         .filter(Boolean).join(', ') + ` · ${formatBytes(sync.bytes)}`
   return `${head} · ${formatDuration(sync.seconds)}`
 }
+
+/** Short names for the step a machine is on right now, for the one-line view. */
+export const STEP_SHORT: Record<StepKey, string> = {
+  list: 'Listing files',
+  fetch: 'Fetching new files',
+  index: 'Reading logs',
+  origins: 'Matching repositories',
+  price: 'Pricing usage',
+}
+
+export type Tone = 'ok' | 'busy' | 'warn' | 'error' | 'muted'
+
+/** One line per machine for the sync panel: what it is doing, or what the last sync did. */
+export function machineLine(view: MachineView, status?: MachineStatus): { text: string; tone: Tone } {
+  switch (view.state) {
+    case 'queued':
+      return { text: 'Waiting', tone: 'muted' }
+    case 'running': {
+      const active = view.steps.find(s => s.status === 'running') ?? view.steps.find(s => s.status === 'pending')
+      const base = active ? STEP_SHORT[active.key] : 'Working'
+      const frac = active?.fraction !== undefined ? ` ${Math.round(active.fraction * 100)}%` : ''
+      return { text: `${base}${frac}`, tone: 'busy' }
+    }
+    case 'error':
+    case 'warn': {
+      const bad = view.steps.find(s => s.status === 'error') ?? view.steps.find(s => s.status === 'warn')
+      return { text: bad?.detail || (view.state === 'error' ? 'Failed' : 'Finished with a warning'), tone: view.state }
+    }
+    default: {
+      const line = describeLastSync(status)
+      if (line) return { text: line, tone: 'ok' }
+      const fetched = view.steps.find(s => s.key === 'fetch')?.detail || view.steps.find(s => s.key === 'index')?.detail
+      return { text: fetched || 'Up to date', tone: 'ok' }
+    }
+  }
+}
+
+export interface RunSummary {
+  headline: string
+  tone: Tone
+}
+
+/** The sentence at the top of the panel once a run is over: how many machines, what moved, any trouble. */
+export function summarizeRun(view: SyncView, status: Record<string, MachineStatus>): RunSummary {
+  const bad = view.machines.filter(m => m.state === 'error')
+  const warn = view.machines.filter(m => m.state === 'warn')
+  let files = 0
+  let bytes = 0
+  let seconds = 0
+  for (const m of view.machines) {
+    const s = status[m.machine]?.sync
+    if (!s) continue
+    files += s.new + s.changed + s.extended
+    bytes += s.bytes
+    seconds = Math.max(seconds, s.seconds)
+  }
+  const machines = `${view.total} machine${view.total === 1 ? '' : 's'}`
+  const moved = files === 0 ? 'nothing new' : `${files.toLocaleString()} file${files === 1 ? '' : 's'} · ${formatBytes(bytes)}`
+  const took = seconds > 0 ? ` · ${formatDuration(seconds)}` : ''
+  if (bad.length > 0) return { headline: `${bad.length} of ${machines} failed: ${bad.map(m => m.machine).join(', ')}`, tone: 'error' }
+  if (warn.length > 0) return { headline: `Synced ${machines} with ${warn.length} warning${warn.length === 1 ? '' : 's'} · ${moved}${took}`, tone: 'warn' }
+  return { headline: `Synced ${machines} · ${moved}${took}`, tone: 'ok' }
+}

@@ -4,6 +4,7 @@ import { AlertCircle, Zap } from 'lucide-react'
 import type { DailyRow, VendorMeta } from '../types'
 import { fmtPct, fmtTokens, fmtUsd } from '../utils/format'
 import { ChartTooltip } from './ChartTooltip'
+import { useTheme } from '../theme/ThemeContext'
 
 interface TokensPanelProps {
   rows: DailyRow[]
@@ -13,7 +14,8 @@ interface TokensPanelProps {
   dark: boolean
 }
 
-export function TokensPanel({ rows, vendorMap, unpricedModels, onOpenSettings, dark }: TokensPanelProps) {
+export function TokensPanel({ rows, vendorMap, unpricedModels, onOpenSettings }: TokensPanelProps) {
+  const { roles: R, dark } = useTheme()
   const stats = useMemo(() => {
     let inp = 0
     let out = 0
@@ -43,10 +45,10 @@ export function TokensPanel({ rows, vendorMap, unpricedModels, onOpenSettings, d
     const prompt = inp + cr + cw
     const hitRate = prompt > 0 ? cr / prompt : 0
     const pie = [
-      { name: 'Cache Read', value: cr, color: '#10b981' },
-      { name: 'Cache Write', value: cw, color: '#f59e0b' },
-      { name: 'Output', value: out, color: '#3b82f6' },
-      { name: 'Input', value: inp, color: '#8b5cf6' },
+      { name: 'Cache Read', value: cr, color: R.tokens.cacheRead },
+      { name: 'Cache Write', value: cw, color: R.tokens.cacheWrite },
+      { name: 'Output', value: out, color: R.tokens.output },
+      { name: 'Input', value: inp, color: R.tokens.input },
     ].filter(x => x.value > 0)
 
     return {
@@ -64,20 +66,20 @@ export function TokensPanel({ rows, vendorMap, unpricedModels, onOpenSettings, d
     }
   }, [rows, vendorMap])
 
-  const axisColor = '#78716c'
-  const gridColor = dark ? '#292524' : '#f5f5f4'
+  const axisColor = R.axis
+  const gridColor = R.grid
 
   return (
     <div className="flex flex-col gap-4">
       {stats.unpricedList.length > 0 && (
         <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 text-xs">
-            <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <AlertCircle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
             <div>
               <div className="font-semibold text-amber-900 dark:text-amber-200">
                 Unpriced models detected ({unpricedModels.length})
               </div>
-              <div className="text-amber-800/80 dark:text-amber-300/80 mt-0.5">
+              <div className="text-amber-900 dark:text-amber-200 mt-0.5">
                 {stats.unpricedList.map(([m, t]) => `${m} (${fmtTokens(t)} tokens)`).join(' · ')}
                 {' — '}tokens are tracked accurately, cost excluded until custom $/1M rates are added.
               </div>
@@ -85,7 +87,7 @@ export function TokensPanel({ rows, vendorMap, unpricedModels, onOpenSettings, d
           </div>
           <button
             onClick={onOpenSettings}
-            className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium cursor-pointer"
+            className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer"
           >
             Add custom rates
           </button>
@@ -165,11 +167,11 @@ export function TokensPanel({ rows, vendorMap, unpricedModels, onOpenSettings, d
                     <ChartTooltip active={active} payload={payload} label={label} showTotal valueFormatter={v => fmtTokens(v)} />
                   )}
                 />
-                <Legend />
-                <Bar dataKey="cr" name="Cache Read" stackId="a" fill="#10b981" maxBarSize={56} />
-                <Bar dataKey="cw" name="Cache Write" stackId="a" fill="#f59e0b" maxBarSize={56} />
-                <Bar dataKey="out" name="Output" stackId="a" fill="#3b82f6" maxBarSize={56} />
-                <Bar dataKey="inp" name="Input" stackId="a" fill="#8b5cf6" radius={[4, 4, 0, 0]} maxBarSize={56} />
+                <Legend formatter={v => <span className="text-xs text-stone-700 dark:text-stone-200">{String(v)}</span>} />
+                <Bar dataKey="cr" name="Cache Read" stackId="a" fill={R.tokens.cacheRead} maxBarSize={56} />
+                <Bar dataKey="cw" name="Cache Write" stackId="a" fill={R.tokens.cacheWrite} maxBarSize={56} />
+                <Bar dataKey="out" name="Output" stackId="a" fill={R.tokens.output} maxBarSize={56} />
+                <Bar dataKey="inp" name="Input" stackId="a" fill={R.tokens.input} radius={[4, 4, 0, 0]} maxBarSize={56} />
               </BarChart>
             </ResponsiveContainer>
           </div>

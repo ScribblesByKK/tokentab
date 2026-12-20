@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import type { DailyRow, HourlyRow, MetricMode } from '../types'
 import { addDays, parseIsoDate, toIsoDate } from '../utils/date'
 import { fmtTokens, fmtUsd } from '../utils/format'
+import { useTheme } from '../theme/ThemeContext'
 
 interface ActivityPanelProps {
   allRows: DailyRow[]
@@ -12,15 +13,16 @@ interface ActivityPanelProps {
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
-function heatColor(ratio: number, dark: boolean): string {
-  if (ratio <= 0) return dark ? '#24201c' : '#f5f5f4'
-  if (ratio < 0.2) return dark ? '#452c11' : '#fef3c7'
-  if (ratio < 0.45) return dark ? '#78350f' : '#fcd34d'
-  if (ratio < 0.72) return dark ? '#b45309' : '#f59e0b'
-  return dark ? '#f59e0b' : '#b45309'
+function heatColor(ratio: number, heat: readonly string[]): string {
+  if (ratio <= 0) return heat[0]
+  if (ratio < 0.2) return heat[1]
+  if (ratio < 0.45) return heat[2]
+  if (ratio < 0.72) return heat[3]
+  return heat[4]
 }
 
-export function ActivityPanel({ allRows, hourlyRows, metric, dark }: ActivityPanelProps) {
+export function ActivityPanel({ allRows, hourlyRows, metric }: ActivityPanelProps) {
+  const heat = useTheme().roles.heat
   // 1. Daily calendar heatmap covering last 26 weeks (182 days) ending today (or full range if newer)
   const { weeks, maxDayVal, activeStreak } = useMemo(() => {
     const valMap = new Map<string, number>()
@@ -105,7 +107,7 @@ export function ActivityPanel({ allRows, hourlyRows, metric, dark }: ActivityPan
           </div>
           <div className="text-right text-xs">
             <div className="text-stone-500 dark:text-stone-400">Streak</div>
-            <div className="font-bold text-amber-600 dark:text-amber-400 tabular-nums">{activeStreak} day{activeStreak === 1 ? '' : 's'}</div>
+            <div className="font-bold text-amber-700 dark:text-amber-400 tabular-nums">{activeStreak} day{activeStreak === 1 ? '' : 's'}</div>
           </div>
         </div>
 
@@ -125,7 +127,7 @@ export function ActivityPanel({ allRows, hourlyRows, metric, dark }: ActivityPan
                     title={cell.isFuture ? cell.date : `${cell.date}: ${formatVal(cell.val)}`}
                     className="w-[12.5px] h-[12.5px] rounded-[3px] transition-transform hover:scale-125"
                     style={{
-                      backgroundColor: cell.isFuture ? 'transparent' : heatColor(maxDayVal > 0 ? cell.val / maxDayVal : 0, dark),
+                      backgroundColor: cell.isFuture ? 'transparent' : heatColor(maxDayVal > 0 ? cell.val / maxDayVal : 0, heat),
                     }}
                   />
                 ))}
@@ -139,7 +141,7 @@ export function ActivityPanel({ allRows, hourlyRows, metric, dark }: ActivityPan
           <div className="flex items-center gap-1">
             <span>Less</span>
             {[0, 0.15, 0.35, 0.6, 0.9].map(r => (
-              <span key={r} className="w-2.5 h-2.5 rounded-[2px]" style={{ backgroundColor: heatColor(r, dark) }} />
+              <span key={r} className="w-2.5 h-2.5 rounded-[2px]" style={{ backgroundColor: heatColor(r, heat) }} />
             ))}
             <span>More</span>
           </div>
@@ -180,7 +182,7 @@ export function ActivityPanel({ allRows, hourlyRows, metric, dark }: ActivityPan
                     title={`${WEEKDAYS[d]} ${String(hr).padStart(2, '0')}:00 — ${formatVal(val)}`}
                     className="h-[18px] rounded-[3px] transition-opacity hover:opacity-80"
                     style={{
-                      backgroundColor: heatColor(maxCell > 0 ? val / maxCell : 0, dark),
+                      backgroundColor: heatColor(maxCell > 0 ? val / maxCell : 0, heat),
                     }}
                   />
                 ))}

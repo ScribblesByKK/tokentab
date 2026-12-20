@@ -235,7 +235,7 @@ export function FilterBar({
                           }}
                           className={`px-2.5 py-1.5 rounded-lg text-xs text-left whitespace-nowrap transition cursor-pointer ${
                             active
-                              ? 'bg-stone-900 text-white dark:bg-amber-500 dark:text-stone-950 font-medium'
+                              ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900 font-medium'
                               : 'text-stone-600 dark:text-stone-300 hover:bg-stone-200/60 dark:hover:bg-stone-800'
                           }`}
                         >
@@ -352,13 +352,14 @@ export function FilterBar({
 
         {/* Right: Compact Vendor Dots + Filters Popover + Metric Toggle */}
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-1" role="group" aria-label="Vendor filter">
+          <div className="flex items-center gap-1 max-w-full overflow-x-auto subtle-scroll -mx-0.5 px-0.5" role="group" aria-label="Vendor filter">
             <button
               onClick={onSelectAllVendors}
-              className={`px-2 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+              aria-pressed={selectedVendors.length === 0}
+              className={`shrink-0 min-h-8 px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
                 selectedVendors.length === 0
                   ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900'
-                  : 'text-stone-500 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800'
+                  : 'text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
               }`}
             >
               All
@@ -369,14 +370,15 @@ export function FilterBar({
                 <button
                   key={v.id}
                   onClick={() => onToggleVendor(v.id)}
-                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium border transition cursor-pointer ${
+                  aria-pressed={active}
+                  className={`shrink-0 whitespace-nowrap min-h-8 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition cursor-pointer ${
                     active
                       ? 'border-stone-900 dark:border-stone-200 bg-stone-100 dark:bg-stone-800 text-stone-900 dark:text-white'
                       : 'border-transparent text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
                   }`}
                 >
-                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: v.color }} />
-                  <span className="hidden sm:inline">{v.label}</span>
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: v.color }} aria-hidden="true" />
+                  <span>{v.label}</span>
                 </button>
               )
             })}
@@ -416,7 +418,7 @@ export function FilterBar({
                         onProjectChange('')
                         onModelChange('')
                       }}
-                      className="text-[11px] text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
+                      className="text-[11px] text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
                     >
                       Clear
                     </button>

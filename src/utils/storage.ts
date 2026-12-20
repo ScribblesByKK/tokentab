@@ -46,3 +46,23 @@ export function migrateLegacyStorage(storage: Pick<Storage, 'length' | 'key' | '
   }
   return moved
 }
+
+export type ThemePref = 'light' | 'dark' | 'system'
+
+/** The saved theme: "light" / "dark" as before, or "system" (follow the device). Without a saved choice, follow the device. */
+export function readThemePref(storage: Pick<Storage, 'getItem'>, forced?: string | null): ThemePref {
+  if (forced === 'light' || forced === 'dark' || forced === 'system') return forced
+  const saved = storage.getItem('tokentab_theme')
+  return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'system'
+}
+
+export function resolveDark(pref: ThemePref, systemDark: boolean): boolean {
+  return pref === 'dark' || (pref === 'system' && systemDark)
+}
+
+export type PaletteChoice = 'standard' | 'cvd'
+
+export function readPalette(storage: Pick<Storage, 'getItem'>, forced?: string | null): PaletteChoice {
+  if (forced === 'cvd' || forced === 'standard') return forced
+  return storage.getItem('tokentab_palette') === 'cvd' ? 'cvd' : 'standard'
+}

@@ -2,6 +2,7 @@ import { AlertCircle, Flame, Layers, Sparkles, TrendingUp, Wallet } from 'lucide
 import type { DailyRow, VendorMeta } from '../types'
 import { eachDate } from '../utils/date'
 import { fmtDelta, fmtPct, fmtTokens, fmtUsd } from '../utils/format'
+import { useTheme } from '../theme/ThemeContext'
 
 interface KpiGridProps {
   rows: DailyRow[]
@@ -44,6 +45,7 @@ export function KpiGrid({
   daysRemainingInMonth,
   onOpenSettings,
 }: KpiGridProps) {
+  const { roles: R } = useTheme()
   const totalCost = rows.reduce((s, r) => s + r.cost, 0)
   const prevCost = prevRows.reduce((s, r) => s + r.cost, 0)
   const totalTokens = rows.reduce((s, r) => s + r.totalTokens, 0)
@@ -139,7 +141,7 @@ export function KpiGrid({
                 )}
               </div>
             </div>
-            <Sparkline values={costSpark} color="#d97706" />
+            <Sparkline values={costSpark} color={R.accent} />
           </div>
         </div>
 
@@ -209,7 +211,7 @@ export function KpiGrid({
               <Layers className="w-3.5 h-3.5 text-violet-500" />
               Tokens & Cache
             </span>
-            <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+            <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
               {fmtPct(cacheHitRate)} hit
             </span>
           </div>
@@ -223,7 +225,7 @@ export function KpiGrid({
                 {tokDelta ? ` · ${tokDelta.text} vs prev` : ''}
               </div>
             </div>
-            <Sparkline values={tokSpark} color="#8b5cf6" />
+            <Sparkline values={tokSpark} color={R.secondary} />
           </div>
         </div>
       </div>

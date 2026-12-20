@@ -186,13 +186,18 @@ const FALLBACK_COLORS = [
   '#06b6d4', '#f97316', '#84cc16', '#f43f5e', '#6366f1',
 ]
 
-export function hashColor(key: string): string {
+/** A stable number for a name, so the same model or machine keeps the same colour from one view to the next. */
+export function hashIndex(key: string): number {
   let h = 2166136261
   for (let i = 0; i < key.length; i++) {
     h ^= key.charCodeAt(i)
     h = Math.imul(h, 16777619)
   }
-  return FALLBACK_COLORS[Math.abs(h) % FALLBACK_COLORS.length]
+  return Math.abs(h)
+}
+
+export function hashColor(key: string): string {
+  return FALLBACK_COLORS[hashIndex(key) % FALLBACK_COLORS.length]
 }
 
 export function seriesColor(key: string, _idx: number, vendorMap: Map<string, VendorMeta>): string {

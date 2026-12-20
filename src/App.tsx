@@ -32,12 +32,15 @@ import { BreakdownPanel } from './components/BreakdownPanel'
 import { SettingsDrawer } from './components/SettingsDrawer'
 import { SetupModal } from './components/SetupModal'
 import { DEMO } from './demo/flag'
+import { ThemeProvider } from './theme/ThemeContext'
+import { vendorColors, type ThemeName } from './theme/palette'
+import { readPalette, readThemePref, resolveDark, type PaletteChoice, type ThemePref } from './utils/storage'
 
-const TABS: { id: TabId; label: string; icon: typeof BarChart3 }[] = [
+const TABS: { id: TabId; label: string; short?: string; icon: typeof BarChart3 }[] = [
   { id: 'overview', label: 'Overview', icon: BarChart3 },
-  { id: 'projections', label: 'Outcomes & Plans', icon: TrendingUp },
-  { id: 'activity', label: 'Activity & Tokens', icon: Flame },
-  { id: 'breakdowns', label: 'Breakdowns & Sessions', icon: Layers },
+  { id: 'projections', label: 'Outcomes & Plans', short: 'Outcomes', icon: TrendingUp },
+  { id: 'activity', label: 'Activity & Tokens', short: 'Activity', icon: Flame },
+  { id: 'breakdowns', label: 'Breakdowns & Sessions', short: 'Breakdowns', icon: Layers },
 ]
 
 function readInitialUrl() {
@@ -75,13 +78,19 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
 
-  const [dark, setDark] = useState<boolean>(() => {
-    const forced = new URLSearchParams(window.location.search).get('theme')   // ?theme=dark|light, for links and screenshots
-    if (forced === 'dark' || forced === 'light') return forced === 'dark'
-    const saved = localStorage.getItem('tokentab_theme')
-    if (saved) return saved === 'dark'
-    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
-  })
+  // Theme: light, dark or follow the device. ?theme= and ?palette= force a choice for links and screenshots.
+  const [themePref, setThemePref] = useState<ThemePref>(() => readThemePref(localStorage, new URLSearchParams(window.location.search).get('theme')))
+  const [paletteMode, setPaletteMode] = useState<PaletteChoice>(() => readPalette(localStorage, new URLSearchParams(window.location.search).get('palette')))
+  const [systemDark, setSystemDark] = useState<boolean>(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false)
+  const dark = resolveDark(themePref, systemDark)
+  const theme: ThemeName = dark ? 'dark' : 'light'
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
+    if (!mq) return
+    const on = (e: MediaQueryListEvent) => setSystemDark(e.matches)
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [])
 
   const [overrides, setOverrides] = useState<UserOverrides>(() => loadOverrides())
   const saveTimerRef = useRef<number | null>(null)
@@ -107,8 +116,16 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
-    localStorage.setItem('tokentab_theme', dark ? 'dark' : 'light')
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0d0c0b' : '#fafaf9')
   }, [dark])
+  useEffect(() => {
+    try {
+      localStorage.setItem('tokentab_theme', themePref)
+      localStorage.setItem('tokentab_palette', paletteMode)
+    } catch {
+      // storage unavailable: the choice lasts for this visit
+    }
+  }, [themePref, paletteMode])
 
   // Persist core segment selections + sync into URL query string for bookmarking/sharing
   useEffect(() => {
@@ -291,10 +308,18 @@ export default function App() {
     setOverrides({ vendorOverrides: {}, modelRates: {} })
   }
 
-  const derived = useMemo(() => {
+  const derivedRaw = useMemo(() => {
     if (!payload) return null
     return applyOverrides(payload, overrides)
   }, [payload, overrides])
+
+  // Every vendor is drawn in a colour that reads on the current surface; the colour-blind palette replaces them outright.
+  const derived = useMemo(() => {
+    if (!derivedRaw) return null
+    const colors = vendorColors(derivedRaw.vendors, theme, paletteMode)
+    const vendors = derivedRaw.vendors.map(v => ({ ...v, color: colors.get(v.id) ?? v.color }))
+    return { ...derivedRaw, vendors, vendorMap: new Map(vendors.map(v => [v.id, v])) }
+  }, [derivedRaw, theme, paletteMode])
 
   const { minDate, maxDate, availableMonths, allProjects, allModels } = useMemo(() => {
     if (!derived || derived.daily.length === 0) {
@@ -486,7 +511,7 @@ export default function App() {
                 ? 'Run your first sync to pull local and SSH host logs into data.json, or open Setup to discover hosts.'
                 : 'No agent logs matched yet. Open Setup to discover SSH hosts and check platform requirements.'}
             </p>
-            {error && <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-2 font-mono break-all">{error}</p>}
+            {error && <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-2 font-mono break-all">{error}</p>}
           </div>
           <div className="flex items-center justify-center gap-2 flex-wrap">
             <button
@@ -512,6 +537,7 @@ export default function App() {
   const focusMonth = preset === 'month' ? selectedMonth : currentYm
 
   return (
+    <ThemeProvider theme={theme} mode={paletteMode}>
     <div className="min-h-screen flex flex-col">
       <Header
         generated={payload.generated}
@@ -520,7 +546,10 @@ export default function App() {
         warnings={payload.warnings ?? []}
         vendorMap={derived.vendorMap}
         dark={dark}
-        onToggleDark={() => setDark(d => !d)}
+        themePref={themePref}
+        onThemePref={setThemePref}
+        paletteMode={paletteMode}
+        onPaletteMode={setPaletteMode}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenSetup={() => setSetupOpen(true)}
         onExportCsv={handleExportCsv}
@@ -590,22 +619,25 @@ export default function App() {
         />
 
         {/* Navigation tabs */}
-        <nav className="flex items-center gap-1 border-b border-stone-200 dark:border-stone-800 overflow-x-auto subtle-scroll">
+        <nav role="tablist" aria-label="Dashboard sections" className="flex items-center gap-0.5 sm:gap-1 border-b border-stone-200 dark:border-stone-800 overflow-x-auto subtle-scroll">
           {TABS.map(t => {
             const Icon = t.icon
             const active = tab === t.id
             return (
               <button
                 key={t.id}
+                role="tab"
+                aria-selected={active}
                 onClick={() => setTab(t.id)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border-b-2 whitespace-nowrap transition cursor-pointer ${
+                className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 min-h-11 sm:min-h-9 text-xs font-medium border-b-2 whitespace-nowrap transition cursor-pointer ${
                   active
                     ? 'border-amber-500 text-stone-900 dark:text-white'
-                    : 'border-transparent text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200'
+                    : 'border-transparent text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-white'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
-                {t.label}
+                <Icon className="w-3.5 h-3.5 hidden min-[400px]:block" aria-hidden="true" />
+                <span className="sm:hidden">{t.short ?? t.label}</span>
+                <span className="hidden sm:inline">{t.label}</span>
               </button>
             )
           })}
@@ -752,5 +784,6 @@ export default function App() {
         refreshing={refreshing}
       />
     </div>
+    </ThemeProvider>
   )
 }

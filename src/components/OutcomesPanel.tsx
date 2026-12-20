@@ -19,6 +19,7 @@ import { daysInMonth, monthLabel, shiftMonth, toIsoDate } from '../utils/date'
 import { fmtUsd, fmtUsdCompact } from '../utils/format'
 import { ChartTooltip, percentile, type TooltipItem } from './ChartTooltip'
 import { usePersistedState } from '../utils/storage'
+import { useTheme } from '../theme/ThemeContext'
 
 interface OutcomesPanelProps {
   allRows: DailyRow[]
@@ -153,8 +154,9 @@ export function OutcomesPanel({
       .sort((a, b) => b.apiValue - a.apiValue || b.tokens - a.tokens)
   }, [activeVendors, filteredRows, rangeDays])
 
-  const axisColor = '#78716c'
-  const gridColor = dark ? '#292524' : '#f5f5f4'
+  const { roles: R } = useTheme()
+  const axisColor = R.axis
+  const gridColor = R.grid
 
   return (
     <div className="flex flex-col gap-4">
@@ -171,7 +173,7 @@ export function OutcomesPanel({
                   onClick={() => setModel('percentile')}
                   className={`px-2 py-0.5 cursor-pointer transition ${
                     model === 'percentile'
-                      ? 'bg-stone-900 text-white dark:bg-amber-500 dark:text-stone-950 font-medium'
+                      ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900 font-medium'
                       : 'text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800'
                   }`}
                 >
@@ -181,7 +183,7 @@ export function OutcomesPanel({
                   onClick={() => setModel('linear')}
                   className={`px-2 py-0.5 cursor-pointer transition ${
                     model === 'linear'
-                      ? 'bg-stone-900 text-white dark:bg-amber-500 dark:text-stone-950 font-medium'
+                      ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900 font-medium'
                       : 'text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800'
                   }`}
                 >
@@ -231,12 +233,12 @@ export function OutcomesPanel({
                   if (!active || !payload?.length) return null
                   const row = payload[0]?.payload
                   const items: TooltipItem[] = []
-                  if (row.actual != null) items.push({ name: `${monthLabel(targetYm)} actual`, value: row.actual, color: '#d97706' })
+                  if (row.actual != null) items.push({ name: `${monthLabel(targetYm)} actual`, value: row.actual, color: R.accent })
                   if (row.expected != null) {
-                    items.push({ name: pLabel[1], value: row.expected, color: '#f59e0b' })
-                    items.push({ name: `${pLabel[0]}–${pLabel[2]}`, value: `${fmtUsd(row.low, 0)}–${fmtUsd(row.high, 0)}`, color: '#fbbf24' })
+                    items.push({ name: pLabel[1], value: row.expected, color: R.secondary })
+                    items.push({ name: `${pLabel[0]}–${pLabel[2]}`, value: `${fmtUsd(row.low, 0)}–${fmtUsd(row.high, 0)}`, color: R.secondary })
                   }
-                  if (row.lastMonth != null) items.push({ name: monthLabel(prevYm), value: row.lastMonth, color: '#78716c' })
+                  if (row.lastMonth != null) items.push({ name: monthLabel(prevYm), value: row.lastMonth, color: R.muted })
                   return (
                     <ChartTooltip
                       active={active}
@@ -247,16 +249,16 @@ export function OutcomesPanel({
                   )
                 }}
               />
-              <Legend />
+              <Legend formatter={v => <span className="text-xs text-stone-700 dark:text-stone-200">{String(v)}</span>} />
               {totalMonthlySub > 0 && (
                 <ReferenceLine
                   y={totalMonthlySub}
-                  stroke="#10b981"
-                  strokeDasharray="4 4"
+                  stroke={R.positive}
+                  strokeDasharray="8 4"
                   label={{
                     value: `Sub break-even ${fmtUsd(totalMonthlySub, 0)}`,
                     position: 'insideTopRight',
-                    fill: '#10b981',
+                    fill: R.positiveText,
                     fontSize: 10,
                   }}
                 />
@@ -266,17 +268,17 @@ export function OutcomesPanel({
                 dataKey="bandRange"
                 stackId="cone"
                 stroke="none"
-                fill="#f59e0b"
-                fillOpacity={0.14}
+                fill={R.secondary}
+                fillOpacity={0.16}
                 name="Scenario band"
                 isAnimationActive={false}
               />
               <Line
                 type="monotone"
                 dataKey="lastMonth"
-                stroke="#78716c"
+                stroke={R.muted}
                 strokeWidth={1.75}
-                strokeDasharray="4 4"
+                strokeDasharray="2 4"
                 dot={false}
                 name={monthLabel(prevYm)}
                 connectNulls
@@ -284,9 +286,9 @@ export function OutcomesPanel({
               <Line
                 type="monotone"
                 dataKey="expected"
-                stroke="#f59e0b"
+                stroke={R.secondary}
                 strokeWidth={2}
-                strokeDasharray="5 3"
+                strokeDasharray="6 3"
                 dot={false}
                 name={pLabel[1]}
                 connectNulls
@@ -294,7 +296,7 @@ export function OutcomesPanel({
               <Line
                 type="monotone"
                 dataKey="actual"
-                stroke="#d97706"
+                stroke={R.accent}
                 strokeWidth={2.5}
                 dot={false}
                 name={`${monthLabel(targetYm)} actual`}
@@ -310,7 +312,7 @@ export function OutcomesPanel({
             {monthLabel(prevYm)} total: <strong className="text-stone-800 dark:text-stone-200 tabular-nums">{fmtUsd(prevTotal)}</strong>
           </span>
           {totalMonthlySub > 0 && expectedProj > totalMonthlySub && (
-            <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
+            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
               <CheckCircle2 className="w-3.5 h-3.5" />
               Projected {(expectedProj / totalMonthlySub).toFixed(1)}× value over {fmtUsd(totalMonthlySub, 0)}/mo plans
             </span>
@@ -337,9 +339,9 @@ export function OutcomesPanel({
                       <ChartTooltip active={active} payload={payload} label={label} valueFormatter={v => fmtUsd(v)} />
                     )}
                   />
-                  <Legend />
-                  <Bar dataKey="billed" name="Est. Billed" fill="#10b981" radius={[0, 4, 4, 0]} barSize={14} />
-                  <Bar dataKey="apiValue" name="API Value" fill="#d97706" radius={[0, 4, 4, 0]} barSize={14} />
+                  <Legend formatter={v => <span className="text-xs text-stone-700 dark:text-stone-200">{String(v)}</span>} />
+                  <Bar dataKey="billed" name="Est. Billed" fill={R.positive} radius={[0, 4, 4, 0]} barSize={14} />
+                  <Bar dataKey="apiValue" name="API Value" fill={R.accent} radius={[0, 4, 4, 0]} barSize={14} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -372,7 +374,7 @@ export function OutcomesPanel({
                       </span>
                     </td>
                     <td className="py-2.5 pr-3 text-stone-500 dark:text-stone-400">
-                      {v.plan} <span className="text-[10px] uppercase opacity-75">({v.billing})</span>
+                      {v.plan} <span className="text-[10px] uppercase">({v.billing})</span>
                     </td>
                     <td className="py-2.5 pr-3 text-right tabular-nums">
                       {v.billing === 'subscription' ? fmtUsd(v.monthlyFee, 0) : 'PAYG'}
@@ -383,7 +385,7 @@ export function OutcomesPanel({
                     </td>
                     <td
                       className={`py-2.5 pr-3 text-right tabular-nums font-medium ${
-                        v.savings > 0 ? 'text-emerald-600 dark:text-emerald-400' : v.savings < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-stone-400'
+                        v.savings > 0 ? 'text-emerald-700 dark:text-emerald-400' : v.savings < 0 ? 'text-rose-700 dark:text-rose-400' : 'text-stone-400'
                       }`}
                     >
                       {v.unpriced && v.apiValue === 0 ? '—' : `${v.savings >= 0 ? '+' : ''}${fmtUsd(v.savings)}`}
