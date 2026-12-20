@@ -56,14 +56,21 @@ test('nothing private is in the site', () => {
   const files = []
   const walk = d => fs.readdirSync(d, { withFileTypes: true }).forEach(e => (e.isDirectory() ? walk(path.join(d, e.name)) : files.push(path.join(d, e.name))))
   walk(tmp)
-  const needles = ['tailnet', 'ts.net', 'user', 'gaming-pc', 'work-laptop', 'dev-box', 'mac-mini', '/home/user']
+  // Patterns, not names, so this file itself carries nothing private. Extra names to look for can be listed (one per
+  // line) in the git-ignored tests/.private-strings.
+  const patterns = [
+    /\.tail[0-9a-f]{4,}\.ts\.net/i,          // a real tailnet name (docs only use example.ts.net)
+    /[\w.+-]+@(?!users\.noreply\.github\.com)[\w-]+\.(com|net|org|me|io)\b/i,   // an email address
+    /\/home\/(?!me\/|user\/|\$)[a-z][\w-]*\//,    // a real home directory
+    /C:\\Users\\(?!me\\|user\\)[A-Za-z_]+/,
+  ]
+  const extra = fs.existsSync(new URL('./.private-strings', import.meta.url))
+    ? fs.readFileSync(new URL('./.private-strings', import.meta.url), 'utf8').split('\n').map(l => l.trim()).filter(Boolean)
+    : []
   for (const f of files.filter(f => /\.(html|js|css|json|svg|txt)$/.test(f))) {
-    const text = fs.readFileSync(f, 'utf8')
-    for (const n of needles) {
-      // docs mention "*.ts.net" as a generic example of a Tailscale name
-      const t = n === 'ts.net' ? text.replace(/\*\.ts\.net|example\.ts\.net/g, '') : text
-      assert.ok(!t.includes(n), `${path.relative(tmp, f)} contains ${n}`)
-    }
+    const text = fs.readFileSync(f, 'utf8').replace(/git@[\w.-]+/g, '')   // git@host:owner/repo is a remote URL, not an email
+    for (const re of patterns) assert.ok(!re.test(text), `${path.relative(tmp, f)} matches ${re}`)
+    for (const n of extra) assert.ok(!text.includes(n), `${path.relative(tmp, f)} contains a private string`)
   }
 })
 

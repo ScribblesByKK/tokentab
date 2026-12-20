@@ -37,10 +37,10 @@ export function TimeSeriesPanel({
   vendorMap,
   dark,
 }: TimeSeriesPanelProps) {
-  const [granularity, setGranularity] = usePersistedState<Granularity>('agent_spending_ts_granularity', 'daily', ['daily', 'weekly', 'monthly'])
-  const [stackBy, setStackBy] = usePersistedState<StackBy>('agent_spending_ts_stack', 'vendor', ['vendor', 'model', 'machine'])
-  const [cumulative, setCumulative] = usePersistedState<boolean>('agent_spending_ts_cumulative', false)
-  const [comparePrev, setComparePrev] = usePersistedState<boolean>('agent_spending_ts_compare', false)
+  const [granularity, setGranularity] = usePersistedState<Granularity>('tokentab_ts_granularity', 'daily', ['daily', 'weekly', 'monthly'])
+  const [stackBy, setStackBy] = usePersistedState<StackBy>('tokentab_ts_stack', 'vendor', ['vendor', 'model', 'machine'])
+  const [cumulative, setCumulative] = usePersistedState<boolean>('tokentab_ts_cumulative', false)
+  const [comparePrev, setComparePrev] = usePersistedState<boolean>('tokentab_ts_compare', false)
 
   const rangeDays = useMemo(() => daysBetweenInclusive(range.start, range.end), [range])
   const useHourly = rangeDays <= 2 && granularity === 'daily' && hourlyRows.length > 0

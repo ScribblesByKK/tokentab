@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Idempotent setup script for Agent Spending on Linux (systemd) or macOS (launchd).
+# Idempotent setup script for Tokentab on Linux (systemd) or macOS (launchd).
 # Remote hosts do NOT need this script — only SSH access is required.
 set -euo pipefail
 
@@ -33,9 +33,9 @@ install_systemd() {
   mkdir -p "$unit_dir"
   local node_bin
   node_bin="$(dirname "$(command -v node 2>/dev/null || echo /usr/bin/node)")"
-  cat >"$unit_dir/agent-spending.service" <<EOF
+  cat >"$unit_dir/tokentab.service" <<EOF
 [Unit]
-Description=Agent spending dashboard (server.py)
+Description=Tokentab dashboard (server.py)
 After=network.target
 
 [Service]
@@ -50,20 +50,20 @@ Restart=on-failure
 WantedBy=default.target
 EOF
   systemctl --user daemon-reload
-  systemctl --user enable --now agent-spending.service
-  echo "==> Enabled agent-spending.service on http://$BIND_HOST:$PORT (auto-sync daily at 06:00)"
+  systemctl --user enable --now tokentab.service
+  echo "==> Enabled tokentab.service on http://$BIND_HOST:$PORT (auto-sync daily at 06:00)"
 }
 
 install_launchd() {
   local agents_dir="$HOME/Library/LaunchAgents"
-  local plist="$agents_dir/com.agentspending.dashboard.plist"
+  local plist="$agents_dir/com.tokentab.dashboard.plist"
   mkdir -p "$agents_dir"
   cat >"$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.agentspending.dashboard</string>
+  <key>Label</key><string>com.tokentab.dashboard</string>
   <key>ProgramArguments</key>
   <array>
     <string>$(command -v python3)</string>

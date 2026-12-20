@@ -1,6 +1,6 @@
 import type { DailyRow, HourlyRow, ModelRate, SessionRow, SpendPayload, UserOverrides, VendorMeta } from '../types'
 
-const STORAGE_KEY = 'agent_spending_overrides_v1'
+const STORAGE_KEY = 'tokentab_overrides_v1'
 
 export function loadOverrides(): UserOverrides {
   try {

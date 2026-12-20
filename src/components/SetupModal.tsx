@@ -31,23 +31,23 @@ const SNIPPETS: Record<PlatformTab, { title: string; note: string; code: string 
   docker: {
     title: 'Docker Compose (recommended)',
     note: 'Self-scheduling via REFRESH_HOUR=6. Uses network_mode: host so Tailscale MagicDNS works unchanged.',
-    code: `git clone https://github.com/ScribblesByKK/agent-spending.git
-cd agent-spending
-cp config.json config.local.json   # edit hosts & plans
+    code: `git clone https://github.com/ScribblesByKK/tokentab.git
+cd tokentab
+cp config.example.json config.json   # add your hosts under machines.remotes
 docker compose up -d`,
   },
   linux: {
     title: 'Linux (systemd user timer)',
     note: 'Runs server.py on 127.0.0.1:8791 and auto-syncs daily at 06:00 via systemd user timer.',
-    code: `git clone https://github.com/ScribblesByKK/agent-spending.git
-cd agent-spending
+    code: `git clone https://github.com/ScribblesByKK/tokentab.git
+cd tokentab
 bash scripts/setup.sh --systemd`,
   },
   macos: {
     title: 'macOS (launchd)',
     note: 'If hosting the dashboard on a Mac. Remote Macs need NO script — just Remote Login (SSH) enabled.',
-    code: `git clone https://github.com/ScribblesByKK/agent-spending.git
-cd agent-spending
+    code: `git clone https://github.com/ScribblesByKK/tokentab.git
+cd tokentab
 bash scripts/setup.sh --launchd`,
   },
   windows: {

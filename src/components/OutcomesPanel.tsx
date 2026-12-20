@@ -39,7 +39,7 @@ export function OutcomesPanel({
   dark,
   compact = false,
 }: OutcomesPanelProps) {
-  const [model, setModel] = usePersistedState<'percentile' | 'linear'>('agent_spending_outcomes_model', 'percentile', ['percentile', 'linear'])
+  const [model, setModel] = usePersistedState<'percentile' | 'linear'>('tokentab_outcomes_model', 'percentile', ['percentile', 'linear'])
 
   const today = toIsoDate(new Date())
   const currentYm = today.slice(0, 7)

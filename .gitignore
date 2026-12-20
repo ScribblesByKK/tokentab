@@ -17,3 +17,4 @@ dist-demo/
 htmlcov/
 coverage.xml
 dist-site/
+tests/.private-strings

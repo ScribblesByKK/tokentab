@@ -1,4 +1,4 @@
-# Tokentab / Agent Spending: one container, read-only access to your agent logs and SSH config.
+# Tokentab: one container, read-only access to your agent logs and SSH config.
 #
 #   cp config.example.json config.json     # list your SSH host aliases under machines.remotes
 #   docker compose up -d                   # then open http://127.0.0.1:8791
@@ -6,9 +6,9 @@
 # Machine-specific mounts (extra workspaces for git-origin lookup, timezone) go in docker-compose.override.yml,
 # which is git-ignored and merged automatically.
 services:
-  agent-spending:
-    image: ghcr.io/scribblesbykk/agent-spending:latest@sha256:a4690bcf398ce4060f4ea9f17ea3dc33da295e54f86d0cf90fa7729f6ff8c138
-    container_name: agent-spending
+  tokentab:
+    image: ghcr.io/scribblesbykk/tokentab:latest
+    container_name: tokentab
     # Run as your UID/GID so the mounted ~/.ssh, cache/ and data/ permissions match.
     # Export them first if they are not 1000: export UID GID=$(id -g)
     user: "${UID:-1000}:${GID:-1000}"

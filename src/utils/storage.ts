@@ -23,3 +23,26 @@ export function usePersistedState<T>(key: string, defaultValue: T, allowed?: rea
 
   return [value, setValue]
 }
+
+const LEGACY_PREFIX = 'agent_spending_'
+const PREFIX = 'tokentab_'
+
+/** Settings were saved under "agent_spending_*" before the app was called Tokentab. Copy them over once and drop the old keys. */
+export function migrateLegacyStorage(storage: Pick<Storage, 'length' | 'key' | 'getItem' | 'setItem' | 'removeItem'>): number {
+  const legacy: string[] = []
+  for (let i = 0; i < storage.length; i++) {
+    const k = storage.key(i)
+    if (k && k.startsWith(LEGACY_PREFIX)) legacy.push(k)
+  }
+  let moved = 0
+  for (const k of legacy) {
+    const next = PREFIX + k.slice(LEGACY_PREFIX.length)
+    const value = storage.getItem(k)
+    if (value !== null && storage.getItem(next) === null) {
+      storage.setItem(next, value)
+      moved++
+    }
+    storage.removeItem(k)
+  }
+  return moved
+}

@@ -46,7 +46,7 @@ function readInitialUrl() {
   const currentYm = today.slice(0, 7)
   let savedPrefs: Record<string, string> = {}
   try {
-    savedPrefs = JSON.parse(localStorage.getItem('agent_spending_prefs_v1') || '{}')
+    savedPrefs = JSON.parse(localStorage.getItem('tokentab_prefs_v1') || '{}')
   } catch {
     savedPrefs = {}
   }
@@ -78,7 +78,7 @@ export default function App() {
   const [dark, setDark] = useState<boolean>(() => {
     const forced = new URLSearchParams(window.location.search).get('theme')   // ?theme=dark|light, for links and screenshots
     if (forced === 'dark' || forced === 'light') return forced === 'dark'
-    const saved = localStorage.getItem('agent_spending_theme')
+    const saved = localStorage.getItem('tokentab_theme')
     if (saved) return saved === 'dark'
     return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
   })
@@ -107,14 +107,14 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
-    localStorage.setItem('agent_spending_theme', dark ? 'dark' : 'light')
+    localStorage.setItem('tokentab_theme', dark ? 'dark' : 'light')
   }, [dark])
 
   // Persist core segment selections + sync into URL query string for bookmarking/sharing
   useEffect(() => {
     try {
       localStorage.setItem(
-        'agent_spending_prefs_v1',
+        'tokentab_prefs_v1',
         JSON.stringify({ tab, preset, month: selectedMonth, metric }),
       )
     } catch {

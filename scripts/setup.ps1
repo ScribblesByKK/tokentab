@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
   Check Windows OpenSSH Server readiness for pull sync, and optionally register
-  a scheduled task to host Agent Spending on Windows.
+  a scheduled task to host Tokentab on Windows.
 .NOTES
   Remote Windows machines do NOT need -InstallTask — only OpenSSH Server enabled.
 #>
@@ -77,7 +77,7 @@ foreach ($rel in $agentPaths) {
 }
 
 if ($InstallTask) {
-  Write-Output "==> Registering scheduled task 'AgentSpendingDashboard' (logon + daily 06:00 refresh via server.py)"
+  Write-Output "==> Registering scheduled task 'TokentabDashboard' (logon + daily 06:00 refresh via server.py)"
   # Windows PowerShell 5.1 (the default on Windows) has no `?.` operator, so keep this 5.1-compatible.
   $cmd = Get-Command python3 -ErrorAction SilentlyContinue
   if (-not $cmd) { $cmd = Get-Command python -ErrorAction Stop }
@@ -85,6 +85,6 @@ if ($InstallTask) {
   $envCmd = "set BIND_HOST=127.0.0.1&& set PORT=$Port&& set REFRESH_HOUR=6&& `"$py`" `"$Root\server.py`""
   $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c $envCmd" -WorkingDirectory $Root
   $trigger = New-ScheduledTaskTrigger -AtLogOn
-  Register-ScheduledTask -TaskName "AgentSpendingDashboard" -Action $action -Trigger $trigger -Force | Out-Null
-  Write-Output "    Registered. Start now with: Start-ScheduledTask -TaskName AgentSpendingDashboard"
+  Register-ScheduledTask -TaskName "TokentabDashboard" -Action $action -Trigger $trigger -Force | Out-Null
+  Write-Output "    Registered. Start now with: Start-ScheduledTask -TaskName TokentabDashboard"
 }
