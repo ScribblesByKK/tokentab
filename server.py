@@ -2,8 +2,10 @@
 """Serve the Agent Spending dashboard (dist/) with an on-demand /api/refresh endpoint."""
 from __future__ import annotations
 
+import base64
 import datetime
 import functools
+import hmac
 import http.server
 import json
 import os
@@ -13,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -106,9 +109,70 @@ def _write_overrides(overrides: dict) -> None:
 
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
-from collect import REMOTE_VENDOR_SPECS  # noqa: E402
+from collect import REMOTE_VENDOR_SPECS, ssh_argv, valid_host  # noqa: E402
 
 DISCOVER_SPECS = [(s["vendor"], s["remote_rel"]) for s in REMOTE_VENDOR_SPECS]
+
+
+# ---- Request security -------------------------------------------------------------------------------------------
+# Threat model: this is a single-user dashboard. By default it listens on loopback only, where the realistic attacks
+# are a web page in the user's own browser (CSRF, DNS rebinding) poking the local API. If it is bound to a non-loopback
+# address, a password is mandatory. See SECURITY.md.
+LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1"}
+AUTH_PASSWORD = os.environ.get("DASHBOARD_PASSWORD", "")
+EXTRA_ALLOWED_HOSTS = {h.strip().lower() for h in os.environ.get("ALLOWED_HOSTS", "").split(",") if h.strip()}
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+
+
+def is_loopback(bind: str) -> bool:
+    return bind in LOOPBACK_NAMES or bind.startswith("127.")
+
+
+def _hostname_of(host_header: str) -> str:
+    """Hostname part of a Host header or an Origin netloc: strips the port and IPv6 brackets."""
+    h = host_header.strip().lower()
+    if h.startswith("["):
+        return h[1:].split("]", 1)[0]
+    return h.rsplit(":", 1)[0] if h.count(":") == 1 else h
+
+
+def host_allowed(host_header: str | None, bind: str) -> bool:
+    """Defeats DNS rebinding: the Host header must name this server, not an attacker's domain pointing at 127.0.0.1."""
+    if not host_header:
+        return False
+    name = _hostname_of(host_header)
+    if name in LOOPBACK_NAMES or name in EXTRA_ALLOWED_HOSTS:
+        return True
+    return not is_loopback(bind) and name == bind.lower()
+
+
+def origin_allowed(origin: str | None, host_header: str | None) -> bool:
+    """State-changing requests must come from this very page. A missing Origin means a non-browser client (curl)."""
+    if origin is None:
+        return True
+    parsed = urllib.parse.urlsplit(origin)
+    return bool(parsed.netloc) and parsed.netloc.lower() == (host_header or "").lower()
+
+
+def password_ok(auth_header: str | None, password: str) -> bool:
+    if not password:
+        return True
+    if not auth_header or not auth_header.lower().startswith("basic "):
+        return False
+    try:
+        supplied = base64.b64decode(auth_header[6:].strip()).decode("utf-8", "replace").partition(":")[2]
+    except Exception:
+        return False
+    return hmac.compare_digest(supplied.encode(), password.encode())
 
 
 def _parse_ssh_config_hosts() -> list[str]:
@@ -125,7 +189,7 @@ def _parse_ssh_config_hosts() -> list[str]:
             if not m:
                 continue
             for token in m.group(1).split():
-                if "*" in token or "?" in token or token.endswith("-wake"):
+                if "*" in token or "?" in token or token.endswith("-wake") or not valid_host(token):
                     continue
                 hosts.add(token)
     except Exception as e:
@@ -156,7 +220,7 @@ def _probe_host_vendors(host: str, is_local: bool = False) -> dict:
     )
     try:
         r = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", host, ps_cmd],
+            ssh_argv(host, 6, ps_cmd),
             capture_output=True, text=True, timeout=15,
         )
         if r.returncode == 0 and "OS:windows" in r.stdout:
@@ -169,7 +233,7 @@ def _probe_host_vendors(host: str, is_local: bool = False) -> dict:
     sh_checks = "; ".join(f'[ -e "$HOME/{rel}" ] && echo "FOUND:{rel}"' for rel in rels)
     try:
         r = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", host, f'echo "OS:$(uname -s)"; ({sh_checks}) || true'],
+            ssh_argv(host, 6, f'echo "OS:$(uname -s)"; ({sh_checks}) || true'),
             capture_output=True, text=True, timeout=15,
         )
         if r.returncode == 0 and "OS:" in r.stdout:
@@ -190,7 +254,7 @@ def discover_hosts_and_vendors() -> dict:
             cfg = json.loads(CONFIG_FILE.read_text())
             if cfg.get("machines", {}).get("local", "auto") != "auto":
                 local_name = cfg["machines"]["local"]
-            configured_remotes = list(cfg.get("machines", {}).get("remotes", []))
+            configured_remotes = [h for h in cfg.get("machines", {}).get("remotes", []) if valid_host(h)]
         except Exception as e:
             print(f"  [warn] failed to read config {CONFIG_FILE}: {e}", file=sys.stderr)
     ssh_hosts = [h for h in _parse_ssh_config_hosts() if h != local_name]
@@ -216,9 +280,9 @@ def _now_iso() -> str:
 def _run_collect() -> None:
     try:
         env = dict(os.environ, PYTHONUNBUFFERED="1")
-        node_bin = pathlib.Path.home() / ".local/share/mise/installs/node/lts/bin"
-        if node_bin.is_dir():
-            env["PATH"] = f"{node_bin}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
+        extra_path = os.environ.get("EXTRA_PATH", "")  # e.g. a node install dir, so collect.py can find npx
+        if extra_path:
+            env["PATH"] = f"{extra_path}{os.pathsep}{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
         proc = subprocess.Popen(
             [sys.executable, "-u", str(COLLECT_PY)],
             cwd=str(HERE),
@@ -229,7 +293,11 @@ def _run_collect() -> None:
             bufsize=1,
         )
         lines: list[str] = []
+        err_chunks: list[str] = []
         assert proc.stdout is not None
+        # Drain stderr concurrently: reading it only after stdout hits EOF can deadlock once its pipe buffer fills.
+        err_thread = threading.Thread(target=lambda: err_chunks.append(proc.stderr.read() if proc.stderr else ""), daemon=True)
+        err_thread.start()
         for raw_line in proc.stdout:
             ln = raw_line.strip()
             if not ln:
@@ -238,8 +306,9 @@ def _run_collect() -> None:
             if not ln.startswith("Using ccusage:"):
                 with _lock:
                     _state["progress"] = ln[:120]
-        stderr_out = proc.stderr.read() if proc.stderr is not None else ""
         rc = proc.wait(timeout=600)
+        err_thread.join(timeout=5)
+        stderr_out = "".join(err_chunks)
         summary = next((ln for ln in reversed(lines) if ln.startswith("Done:")), lines[-1] if lines else "")
         with _lock:
             _state["running"] = False
@@ -282,6 +351,41 @@ def _daily_scheduler(target_hour: int) -> None:
 
 
 class DashboardHandler(http.server.SimpleHTTPRequestHandler):
+    bind_host = "127.0.0.1"
+    timeout = 20  # drop connections that stall mid-request (slowloris)
+
+    def _deny(self, code: int, message: str, extra: dict | None = None) -> None:
+        body = json.dumps({"error": message}).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _gate(self, state_changing: bool) -> bool:
+        """Host / password / Origin checks. Returns False (after replying) when the request must not proceed."""
+        host = self.headers.get("Host")
+        if not host_allowed(host, self.bind_host) and not (AUTH_PASSWORD and password_ok(self.headers.get("Authorization"), AUTH_PASSWORD)):
+            self._deny(403, "host not allowed; set ALLOWED_HOSTS or DASHBOARD_PASSWORD")
+            return False
+        if not password_ok(self.headers.get("Authorization"), AUTH_PASSWORD):
+            self._deny(401, "authentication required", {"WWW-Authenticate": 'Basic realm="dashboard", charset="UTF-8"'})
+            return False
+        if state_changing:
+            if not origin_allowed(self.headers.get("Origin"), host):
+                self._deny(403, "cross-origin request refused")
+                return False
+            if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+                self._deny(403, "cross-site request refused")
+                return False
+        return True
+
+    def list_directory(self, path):  # noqa: ANN001 - never list directories
+        self.send_error(404, "not found")
+        return None
+
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         # Keep systemd journal quiet on normal static polling
         if args and isinstance(args[0], str) and "/api/status" in args[0]:
@@ -298,11 +402,15 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def end_headers(self) -> None:
+        for k, v in SECURITY_HEADERS.items():
+            self.send_header(k, v)
         if self.path.split("?", 1)[0] == "/data.json":
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
     def do_GET(self) -> None:
+        if not self._gate(state_changing=False):
+            return
         route = self.path.split("?", 1)[0]
         if route == "/api/status":
             with _lock:
@@ -328,7 +436,13 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             return
         super().do_GET()
 
+    def do_HEAD(self) -> None:
+        if self._gate(state_changing=False):
+            super().do_HEAD()
+
     def do_POST(self) -> None:
+        if not self._gate(state_changing=True):
+            return
         route = self.path.split("?", 1)[0]
         if route == "/api/refresh":
             started, snapshot = _start_refresh()
@@ -358,6 +472,8 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
         self._send_json(404, {"error": "not found"})
 
     def do_DELETE(self) -> None:
+        if not self._gate(state_changing=True):
+            return
         route = self.path.split("?", 1)[0]
         if route == "/api/overrides":
             try:
@@ -381,10 +497,18 @@ def main() -> None:
             threading.Thread(target=_daily_scheduler, args=(hr,), daemon=True).start()
     if os.environ.get("REFRESH_ON_START", "").lower() in ("1", "true", "yes") and not DATA_FILE.exists():
         _start_refresh()
-    directory = str(DIST if DIST.is_dir() else HERE)
+    if not is_loopback(bind) and not AUTH_PASSWORD:
+        sys.exit(
+            f"Refusing to listen on {bind}: this dashboard exposes your usage data and can start SSH syncs.\n"
+            "Set DASHBOARD_PASSWORD (any non-empty secret) to serve beyond loopback, or bind to 127.0.0.1."
+        )
+    if not DIST.is_dir():
+        sys.exit(f"{DIST} not found. Build the frontend first (npm ci && npm run build), or use the Docker image.")
+    directory = str(DIST)
+    DashboardHandler.bind_host = bind
     handler = functools.partial(DashboardHandler, directory=directory)
     server = http.server.ThreadingHTTPServer((bind, port), handler)
-    print(f"Serving {directory} on http://{bind}:{port} (with /api/refresh)")
+    print(f"Serving {directory} on http://{bind}:{port}" + (" (password protected)" if AUTH_PASSWORD else ""))
     try:
         server.serve_forever()
     except KeyboardInterrupt:

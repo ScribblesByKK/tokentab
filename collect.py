@@ -26,6 +26,41 @@ DIST_DATA = pathlib.Path(os.environ.get("DIST_DATA_PATH", str(HERE / "dist" / "d
 OVERRIDES_PATH = pathlib.Path(os.environ.get("OVERRIDES_PATH", str(PUBLIC_DATA.parent / "overrides.json")))
 LEGACY_DATA_JS = HERE / "data.js"
 
+# ---- Remote access hardening -------------------------------------------------------------------------------------
+# Remote hosts are ssh_config aliases (or plain DNS names). Anything else, in particular a name starting with "-"
+# (ssh option injection) or containing "/" or ".." (cache path traversal), is rejected before it reaches ssh or the disk.
+HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")
+SSH_HARDENING = [
+    "-o", "BatchMode=yes",            # never prompt; fail instead
+    "-o", "ForwardAgent=no",          # the collector never needs the agent on the remote side
+    "-o", "ClearAllForwardings=yes",  # ignore any LocalForward/RemoteForward from ssh_config
+    "-o", "PermitLocalCommand=no",
+]
+CCUSAGE_VERSION = os.environ.get("CCUSAGE_VERSION", "20.1.2")  # pinned: never run "latest" unattended
+
+
+def valid_host(host: object) -> bool:
+    return isinstance(host, str) and bool(HOST_RE.match(host)) and ".." not in host
+
+
+def ssh_argv(host: str, timeout: int, remote_cmd: str) -> list[str]:
+    if not valid_host(host):
+        raise ValueError(f"invalid host name: {host!r}")
+    return ["ssh", *SSH_HARDENING, "-o", f"ConnectTimeout={timeout}", "--", host, remote_cmd]
+
+
+def scp_argv(host: str, timeout: int, remote_path: str, dest: str, recursive: bool = False) -> list[str]:
+    if not valid_host(host):
+        raise ValueError(f"invalid host name: {host!r}")
+    return ["scp", *(["-r"] if recursive else []), "-q", *SSH_HARDENING, "-o", f"ConnectTimeout={timeout}",
+            "--", f"{host}:{remote_path}", dest]
+
+
+def ps_quote(value: str) -> str:
+    """Single-quote a string for PowerShell. PowerShell treats the typographic quotes as quotes too, so double them all."""
+    return "'" + "".join(ch * 2 if ch in "'\u2018\u2019\u201a\u201b" else ch for ch in value) + "'"
+
+
 FALLBACK_PALETTE = [
     "#06b6d4", "#ec4899", "#f97316", "#84cc16", "#a855f7",
     "#0ea5e9", "#f43f5e", "#22c55e", "#eab308", "#64748b",
@@ -161,11 +196,14 @@ def merge_config_with_overrides(cfg: dict, overrides: dict) -> dict:
 
 
 def load_config() -> dict:
+    example = HERE / "config.example.json"
     if CONFIG_PATH.exists():
         cfg = json.loads(CONFIG_PATH.read_text())
+    elif example.exists():  # first run: fall back to the shipped example (no remotes) until the user creates config.json
+        cfg = json.loads(example.read_text())
     else:
         cfg = {
-            "machines": {"local": "auto", "remotes": ["work-laptop", "gaming-pc"]},
+            "machines": {"local": "auto", "remotes": []},
             "vendors": {},
             "customPricing": {"models": {}},
             "since": None,
@@ -283,13 +321,11 @@ def pretty_project(raw: str, aliases: dict[str, str]) -> str:
     low = n.lower()
     if "scratch-workspaces" in low or "claude-scratchpad" in low:
         return "(scratch)"
-    if low in ("-", "-home", "-home-kumar", "c--windows-system32"):
+    if low == "c--windows-system32" or re.fullmatch(r"-+|-?(home|users)(-[^-]+)?", low):
         return "(no project)"
     n = n.lstrip("-")
-    for pre in ("home-kumar-workspace-", "home-kumar-herdr-experiments-", "home-kumar-"):
-        if n.startswith(pre):
-            n = n[len(pre):]
-            break
+    # Claude mangles /home/<user>/workspace/app into "-home-<user>-workspace-app": drop the home prefix.
+    n = re.sub(r"^(?:home|users)-[^-]+-(?:workspace-)?", "", n, count=1, flags=re.IGNORECASE)
     return aliases.get(n, n or "(no project)")
 
 
@@ -364,7 +400,7 @@ class OriginResolver:
         if not paths:
             return
         # PowerShell batch query (Windows remotes)
-        ps_items = ",".join("'" + p.replace("'", "''") + "'" for p in paths)
+        ps_items = ",".join(ps_quote(p) for p in paths)
         ps_cmd = (
             f"foreach ($p in @({ps_items})) {{ "
             f"if (Test-Path $p) {{ "
@@ -376,7 +412,7 @@ class OriginResolver:
         ok = False
         try:
             r = subprocess.run(
-                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, ps_cmd],
+                ssh_argv(host, 10, ps_cmd),
                 capture_output=True, text=True, timeout=45,
             )
             if r.returncode == 0 and "ORIG:" in r.stdout:
@@ -406,7 +442,7 @@ class OriginResolver:
             )
         try:
             r = subprocess.run(
-                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "; ".join(sh_parts)],
+                ssh_argv(host, 10, "; ".join(sh_parts)),
                 capture_output=True, text=True, timeout=45,
             )
             if r.returncode == 0:
@@ -543,7 +579,7 @@ def resolve_ccusage_bin() -> list[str]:
         if c.is_file() and os.access(c, os.X_OK):
             return [str(c)]
     # Warm the npx cache once if missing.
-    subprocess.run(["npx", "-y", "ccusage@latest", "--version"], capture_output=True, text=True, timeout=120)
+    subprocess.run(["npx", "-y", f"ccusage@{CCUSAGE_VERSION}", "--version"], capture_output=True, text=True, timeout=120)
     candidates = sorted(
         home.glob(".npm/_npx/*/node_modules/@ccusage/ccusage-*/bin/ccusage"),
         key=lambda p: p.stat().st_mtime,
@@ -552,7 +588,7 @@ def resolve_ccusage_bin() -> list[str]:
     for c in candidates:
         if c.is_file() and os.access(c, os.X_OK):
             return [str(c)]
-    return ["npx", "-y", "ccusage@latest"]
+    return ["npx", "-y", f"ccusage@{CCUSAGE_VERSION}"]
 
 
 def run_ccusage(ccbin: list[str], args: list[str], fake_home: pathlib.Path | None = None) -> dict:
@@ -590,7 +626,7 @@ def probe_remote_paths(host: str) -> tuple[bool, list[str]]:
     )
     try:
         r = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", host, ps_cmd],
+            ssh_argv(host, 12, ps_cmd),
             capture_output=True, text=True, timeout=30,
         )
         if r.returncode == 0 and ("FOUND:" in r.stdout or not r.stderr.strip()):
@@ -605,7 +641,7 @@ def probe_remote_paths(host: str) -> tuple[bool, list[str]]:
     sh_checks = "; ".join(f'[ -e "$HOME/{r}" ] && echo "FOUND:{r}"' for r in rels)
     try:
         r = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", host, f"({sh_checks}) || true"],
+            ssh_argv(host, 12, f"({sh_checks}) || true"),
             capture_output=True, text=True, timeout=30,
         )
         if r.returncode == 0:
@@ -618,8 +654,11 @@ def probe_remote_paths(host: str) -> tuple[bool, list[str]]:
 
 def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[str]]:
     """Mirror safe vendor dirs from host into cache/<host>. Returns (root, fresh, note, warnings)."""
-    dest = CACHE / host
     warnings: list[str] = []
+    if not valid_host(host):
+        warnings.append(f"ignored invalid host name {host!r}; use an ssh_config alias such as 'my-laptop'")
+        return None, False, "invalid host name", warnings
+    dest = CACHE / host
     # Migrate legacy cache/<host>/projects layout into cache/<host>/.claude/projects if needed
     legacy_projects = dest / "projects"
     new_claude_projects = dest / ".claude" / "projects"
@@ -647,10 +686,10 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[st
             tmp.unlink(missing_ok=True)
         if spec["is_dir"]:
             tmp.mkdir(parents=True, exist_ok=True)
-            cmd = ["scp", "-r", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", f"{host}:{rel}/.", str(tmp)]
+            cmd = scp_argv(host, 15, f"{rel}/.", str(tmp), recursive=True)
         else:
             tmp.parent.mkdir(parents=True, exist_ok=True)
-            cmd = ["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", f"{host}:{rel}", str(tmp)]
+            cmd = scp_argv(host, 15, rel, str(tmp))
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
             ok = r.returncode == 0
@@ -676,7 +715,7 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[st
                     continue
                 sc_tmp = dest / (spec["local_rel"] + suffix + ".new")
                 sc_tmp.unlink(missing_ok=True)
-                sc_cmd = ["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", f"{host}:{sc_rel}", str(sc_tmp)]
+                sc_cmd = scp_argv(host, 15, sc_rel, str(sc_tmp))
                 try:
                     sr = subprocess.run(sc_cmd, capture_output=True, text=True, timeout=120)
                     if sr.returncode == 0:
@@ -1255,7 +1294,7 @@ def main() -> None:
     if since:
         since = str(since).replace("-", "")
     local_name = os.uname().nodename if cfg.get("machines", {}).get("local", "auto") == "auto" else cfg["machines"]["local"]
-    remotes = cfg.get("machines", {}).get("remotes", [])
+    remotes = list(dict.fromkeys(cfg.get("machines", {}).get("remotes", [])))
 
     ccbin = resolve_ccusage_bin()
     print(f"Using ccusage: {' '.join(ccbin)}")
