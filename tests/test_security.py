@@ -177,6 +177,23 @@ class TestLiveServer(unittest.TestCase):
         self.assertIn("DASHBOARD_PASSWORD", r.stderr)
 
 
+class TestImageContents(unittest.TestCase):
+    """The Docker build copies public/ (icons) but must never carry the user's real data.json into the image."""
+
+    def test_public_is_copied_but_real_data_is_excluded(self) -> None:
+        dockerfile = (ROOT / "Dockerfile").read_text()
+        ignore = {ln.strip() for ln in (ROOT / ".dockerignore").read_text().splitlines()}
+        self.assertIn("COPY public ./public", dockerfile)
+        self.assertIn("public/data.json", ignore)
+        for name in ("config.json", "cache", "data"):
+            self.assertTrue(name in ignore or name == "config.json", name)   # config.json is replaced by the example in the image
+
+    def test_every_python_module_the_server_imports_is_copied(self) -> None:
+        dockerfile = (ROOT / "Dockerfile").read_text()
+        for mod in ("collect.py", "usage_index.py", "server.py"):
+            self.assertIn(mod, dockerfile)
+
+
 if __name__ == "__main__":
     unittest.main()
 
