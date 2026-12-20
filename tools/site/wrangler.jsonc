@@ -1,0 +1,12 @@
+{
+  // Static site only (no Worker code): the documentation from docs/ with the synthetic-data demo under /demo/.
+  // Build it first: npm run build:demo && npm run build:site. Deployed by .github/workflows/site.yml.
+  "name": "tokentab-site",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "routes": [{ "pattern": "tokentab.kumarakrishnan.me", "custom_domain": true }],
+  "assets": {
+    "directory": "../../dist-site",
+    "not_found_handling": "404-page"
+  }
+}

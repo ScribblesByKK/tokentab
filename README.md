@@ -17,7 +17,7 @@ sends nothing anywhere.
 - **Local and private.** No accounts, telemetry or cloud. Read-only access to a fixed list of agent folders; credential
   files are never copied.
 
-[Live demo with invented data](https://tokentab.kumarakrishnan.me) · [Documentation](https://foss.kumarakrishnan.me/solutions/tokentab)
+[Live demo with invented data](https://tokentab.kumarakrishnan.me/demo/) · [Documentation](https://tokentab.kumarakrishnan.me)
 
 ## Quickstart
 

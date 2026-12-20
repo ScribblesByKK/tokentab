@@ -1,0 +1,83 @@
+name: Site
+
+# Builds the documentation (docs/) and the synthetic-data demo, and deploys them as one static Cloudflare Worker
+# (tokentab-site, serving tokentab.kumarakrishnan.me). Runs when the docs, the UI or the site builder change on main, or by hand.
+# Pull requests only build and test. Setup and rollback: docs/hosting-the-site.md
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', 'src/**', 'public/**', 'tools/site/**', 'tests/site.test.mjs', 'tests/demo.test.ts', 'package-lock.json', '.github/workflows/site.yml']
+  pull_request:
+    paths: ['docs/**', 'src/**', 'public/**', 'tools/site/**', 'tests/site.test.mjs', '.github/workflows/site.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build:demo
+      - run: npm run build:site
+      - run: npx --yes wrangler@4 deploy --dry-run --config tools/site/wrangler.jsonc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: dist-site
+          retention-days: 3
+
+  deploy:
+    name: Deploy to Cloudflare
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check configuration
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          missing=""
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_API_TOKEN"
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secret(s):$missing. Create a Cloudflare API token from the 'Edit Cloudflare Workers' template (zone kumarakrishnan.me) and add both as repository secrets. See docs/hosting-the-site.md."
+            exit 1
+          fi
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: dist-site
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4 deploy --config tools/site/wrangler.jsonc
+      - name: Check the live site
+        run: |
+          for i in 1 2 3 4 5; do
+            curl -fsS https://tokentab.kumarakrishnan.me/ | grep -qi tokentab \
+              && curl -fsS -o /dev/null https://tokentab.kumarakrishnan.me/demo/ && exit 0
+            sleep 6
+          done
+          echo "::error::the site did not answer after the deploy"; exit 1
