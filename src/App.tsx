@@ -313,7 +313,7 @@ export default function App() {
     return applyOverrides(payload, overrides)
   }, [payload, overrides])
 
-  // Every vendor is drawn in a colour that reads on the current surface; the colour-blind palette replaces them outright.
+  // Every vendor is drawn in a colour that reads on the current surface; the distinct-colours palette replaces them outright.
   const derived = useMemo(() => {
     if (!derivedRaw) return null
     const colors = vendorColors(derivedRaw.vendors, theme, paletteMode)

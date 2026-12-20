@@ -39,7 +39,7 @@ for (const theme of THEMES) {
   }
 }
 
-test('colour-blind-safe palette: the six colours stay apart under every kind of colour vision', () => {
+test('distinct-colours palette: the six colours stay apart under every kind of colour vision', () => {
   for (const theme of THEMES) {
     const six = CATEGORICAL.cvd[theme].slice(0, 6)
     for (const v of VISIONS) {

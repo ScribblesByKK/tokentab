@@ -96,7 +96,7 @@ export function vendorOrder(ids: string[]): string[] {
 
 /**
  * The colour to draw each vendor in. "standard" respects the colour set in config.json but lifts or darkens it until it
- * has 3:1 against the surface; "cvd" ignores the configured colours and assigns the colour-blind-safe set by vendor order.
+ * has 3:1 against the surface; "cvd" ignores the configured colours and assigns the distinct-colours set by vendor order.
  */
 export function vendorColors(vendors: { id: string; color: string }[], theme: ThemeName, mode: PaletteMode): Map<string, string> {
   const out = new Map<string, string>()

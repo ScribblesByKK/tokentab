@@ -38,7 +38,7 @@ export function AppearanceControls({ themePref, onThemePref, paletteMode, onPale
           onChange={onPaletteMode}
           options={[
             { value: 'standard', label: 'Standard' },
-            { value: 'cvd', label: 'Colour-blind safe' },
+            { value: 'cvd', label: 'Distinct colours' },
           ]}
         />
         <div className="flex gap-1 pt-0.5" aria-hidden="true">
@@ -48,7 +48,7 @@ export function AppearanceControls({ themePref, onThemePref, paletteMode, onPale
         </div>
         <p className="text-[11px] text-stone-500 dark:text-stone-400">
           {paletteMode === 'cvd'
-            ? 'A set that stays distinct with red-green and blue-yellow colour blindness.'
+            ? 'A fixed set chosen so every series stays easy to tell apart, whatever your colour vision.'
             : 'Your agents keep the colours set in config.json, adjusted to read on this theme.'}
         </p>
       </div>

@@ -37,7 +37,7 @@ See the [quickstart](docs/quickstart.md).
 - [How it works and what it keeps](docs/how-it-works.md)
 - [Pricing and accuracy](docs/pricing.md)
 - [Configuration reference](docs/configuration.md)
-- [Accessibility and colour](docs/accessibility.md) (dark mode, colour-blind-safe charts, what is tested)
+- [Accessibility and colour](docs/accessibility.md) (dark mode, a distinct-colours chart option, what is tested)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Security policy and threat model](SECURITY.md)
 
