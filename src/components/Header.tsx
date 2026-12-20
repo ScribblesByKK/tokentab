@@ -62,8 +62,16 @@ export function Header(props: HeaderProps) {
     <header className="border-b border-stone-200 dark:border-stone-800 bg-white/90 dark:bg-stone-950/90 backdrop-blur sticky top-0 z-30">
       <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <img src={`${import.meta.env.BASE_URL}icons/tokentab.svg`} alt="" width={28} height={28} className="w-7 h-7 shrink-0" />
-          <h1 className="text-[15px] font-semibold tracking-tight">Tokentab</h1>
+          {/* In the public demo the logo leads back to the documentation (the demo is served from <docs>/demo/); in your own
+              instance it returns to the dashboard's start. */}
+          <a
+            href={demo ? '../' : import.meta.env.BASE_URL}
+            title={demo ? 'Back to the Tokentab documentation' : 'Tokentab'}
+            className="flex items-center gap-2.5 min-w-0 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600"
+          >
+            <img src={`${import.meta.env.BASE_URL}icons/tokentab.svg`} alt="" width={28} height={28} className="w-7 h-7 shrink-0" />
+            <h1 className="text-[15px] font-semibold tracking-tight">Tokentab</h1>
+          </a>
           {demo && (
             <span
               title="Everything on this page is invented. Install Tokentab to see your own spend."
