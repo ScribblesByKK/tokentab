@@ -31,9 +31,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
       - run: npm run build:demo
       - run: npm run build:site
+      - run: npm test
       - run: npx --yes wrangler@4 deploy --dry-run --config tools/site/wrangler.jsonc
       - uses: actions/upload-artifact@v4
         with:
