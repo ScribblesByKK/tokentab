@@ -29,6 +29,13 @@ if (-not $sshd) {
   Write-Output "    sshd is Running"
 }
 
+Write-Output "==> Checking tar (used to pull agent logs from this machine)"
+if (Get-Command tar.exe -ErrorAction SilentlyContinue) {
+  Write-Output "    tar.exe found"
+} else {
+  Write-Warning "tar.exe not found. It ships with Windows 10 version 1803 and later; update Windows or install bsdtar."
+}
+
 Write-Output "==> Checking detected agent directories under $env:USERPROFILE"
 $agentPaths = @(
   '.claude\projects',
@@ -71,8 +78,10 @@ foreach ($rel in $agentPaths) {
 
 if ($InstallTask) {
   Write-Output "==> Registering scheduled task 'AgentSpendingDashboard' (logon + daily 06:00 refresh via server.py)"
-  $py = (Get-Command python3 -ErrorAction SilentlyContinue)?.Source
-  if (-not $py) { $py = (Get-Command python -ErrorAction Stop).Source }
+  # Windows PowerShell 5.1 (the default on Windows) has no `?.` operator, so keep this 5.1-compatible.
+  $cmd = Get-Command python3 -ErrorAction SilentlyContinue
+  if (-not $cmd) { $cmd = Get-Command python -ErrorAction Stop }
+  $py = $cmd.Source
   $envCmd = "set BIND_HOST=127.0.0.1&& set PORT=$Port&& set REFRESH_HOUR=6&& `"$py`" `"$Root\server.py`""
   $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c $envCmd" -WorkingDirectory $Root
   $trigger = New-ScheduledTaskTrigger -AtLogOn
