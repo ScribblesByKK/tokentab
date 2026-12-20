@@ -16,3 +16,4 @@ dist-demo/
 .coverage.*
 htmlcov/
 coverage.xml
+dist-site/

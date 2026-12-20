@@ -21,6 +21,8 @@ function keepPrivateDataOut(): Plugin {
 }
 
 export default defineConfig(({ mode }) => ({
+  // The demo is hosted under a path (…/solutions/tokentab/demo/) as well as at a root, so its assets are relative.
+  base: mode === 'demo' ? './' : '/',
   define: { __DEMO__: JSON.stringify(mode === 'demo') },
   plugins: [react(), tailwindcss(), ...(mode === 'demo' ? [keepPrivateDataOut()] : [])],
   server: {

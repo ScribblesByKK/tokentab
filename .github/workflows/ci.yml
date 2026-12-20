@@ -113,8 +113,16 @@ jobs:
       - name: Type-check, test and build
         run: |
           npm ci
+          npm run build:demo     # the site test checks the demo is bundled and carries no real data
           npm test
           npm run build
+          npm run build:site
+
+      - name: Upload the documentation site (docs and live demo)
+        uses: actions/upload-artifact@v4
+        with:
+          name: tokentab-site
+          path: dist-site
 
       - name: Icons are reproducible
         run: |

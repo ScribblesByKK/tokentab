@@ -8,8 +8,9 @@
     "build": "tsc -b && vite build",
     "build:demo": "tsc -b && vite build --mode demo --outDir dist-demo --emptyOutDir",
     "preview": "vite preview --host 127.0.0.1 --port 8791",
-    "test": "esbuild tests/pricing.test.ts tests/demo.test.ts tests/syncSteps.test.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/tests --out-extension:.js=.mjs && node node_modules/.cache/tests/pricing.test.mjs && node node_modules/.cache/tests/demo.test.mjs && node node_modules/.cache/tests/syncSteps.test.mjs",
-    "collect": "python3 collect.py"
+    "test": "esbuild tests/pricing.test.ts tests/demo.test.ts tests/syncSteps.test.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/tests --out-extension:.js=.mjs && node node_modules/.cache/tests/pricing.test.mjs && node node_modules/.cache/tests/demo.test.mjs && node node_modules/.cache/tests/syncSteps.test.mjs && node tests/site.test.mjs",
+    "collect": "python3 collect.py",
+    "build:site": "node tools/site/build.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",
@@ -18,11 +19,12 @@
     "recharts": "^2.15.3"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.4.1",
+    "marked": "^18.4.0",
     "tailwindcss": "^4.1.7",
-    "@tailwindcss/vite": "^4.1.7",
     "typescript": "^5.8.3",
     "vite": "^6.3.5"
   }
