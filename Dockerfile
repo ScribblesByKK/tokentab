@@ -25,7 +25,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=builder /tmp/ccusage-bin /usr/local/bin/ccusage
 COPY --from=builder /build/dist ./dist
-COPY collect.py server.py config.example.json ./
+COPY collect.py usage_index.py server.py config.example.json ./
 RUN cp config.example.json config.json
 
 # Runs unprivileged; docker-compose.yml overrides the UID/GID to match the host user that owns ~/.ssh.

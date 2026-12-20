@@ -47,7 +47,7 @@ jobs:
         run: npm install -g ccusage@${{ env.CCUSAGE_VERSION }}
 
       - name: Syntax check
-        run: python -m py_compile collect.py server.py
+        run: python -m py_compile collect.py usage_index.py server.py
 
       - name: setup.ps1 parses in stock Windows PowerShell 5.1
         if: runner.os == 'Windows'

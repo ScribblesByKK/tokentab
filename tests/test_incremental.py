@@ -221,3 +221,35 @@ class TestIncrementalPull(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(os.name == "nt", "runs the PowerShell listing script")
+class TestWindowsListing(unittest.TestCase):
+    def test_powershell_listing_matches_the_parser_and_skips_junctions(self) -> None:
+        import subprocess
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td) / "home"
+            proj = home / ".claude" / "projects" / "proj one"
+            proj.mkdir(parents=True)
+            (proj / "a b.jsonl").write_bytes(b"12345")
+            (proj / "auth.json").write_bytes(b"secret")
+            outside = pathlib.Path(td) / "outside"
+            outside.mkdir()
+            (outside / "leak.jsonl").write_bytes(b"leak")
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(home / ".claude" / "projects" / "junction"), str(outside)],
+                           check=True, capture_output=True)
+            (home / ".hermes").mkdir()
+            (home / ".hermes" / "state.db").write_bytes(b"db")
+            dirs = [".claude/projects", ".codex/sessions"]
+            files = [".hermes/state.db", ".hermes/state.db-wal"]
+            script = collect._powershell_listing_script(dirs, files)
+            r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
+                               text=True, encoding="utf-8", env=dict(os.environ, USERPROFILE=str(home)), timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            listing = collect.parse_listing(r.stdout)
+            self.assertEqual(list(listing["dirs"]), [".claude/projects"])
+            got = listing["dirs"][".claude/projects"]
+            self.assertEqual(list(got), ["proj one/a b.jsonl"])
+            self.assertEqual(got["proj one/a b.jsonl"][0], 5)
+            self.assertEqual(listing["files"][".hermes/state.db"][0], 2)
+            self.assertNotIn(".hermes/state.db-wal", listing["files"])

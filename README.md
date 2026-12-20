@@ -8,7 +8,7 @@ Every dependency earns its place:
 - **Build-time only:** Vite + React + TypeScript + Tailwind + Recharts + Lucide (compiled to static `dist/`)
 - **Runtime (zero Node.js, zero pip deps, zero DB, zero Nginx):**
   - `python3` stdlib (`server.py` serves `dist/`, `POST /api/refresh`, `GET /api/status`, optional daily scheduler via `REFRESH_HOUR`)
-  - `collect.py` (SSH/SCP pull sync, git `origin` & worktree grouping, Antigravity transcript parser, Claude session titles/branches/hourly activity)
+  - `collect.py` (incremental SSH pull sync, git `origin` & worktree grouping, Antigravity transcript parser, Claude session titles/branches/hourly activity)
   - Standalone statically linked `ccusage` binary (6.9 MB ELF, parses Claude + 20+ agent CLIs with LiteLLM pricing)
   - `openssh-client` + `git`
 
@@ -32,6 +32,16 @@ Edit `config.json`:
 ## Requirements and platforms
 
 Python 3.10+, `git` and an OpenSSH client on the machine that hosts the dashboard (Linux, macOS or Windows, all covered by CI). Machines you pull from only need an SSH server and `tar` (built in on Linux, macOS and Windows 10+).
+
+## How syncing scales
+
+Each run lists the agent files on every remote (size and mtime, one SSH call per host), fetches only what is new or
+changed, extends large session logs from the last byte it already has, and parses only the bytes added since the last run
+(a small SQLite index in `cache/usage-index.db`). With nothing new, a four-machine sync takes a few seconds regardless of
+how much history you have. `cache/` is an archive: logs a host later deletes are kept. Delete `cache/` to rebuild from scratch.
+
+Local logs are read in place, so on the machine running Tokentab the history is whatever the agent keeps (Claude Code
+removes transcripts after 30 days unless `cleanupPeriodDays` is raised in `~/.claude/settings.json`).
 
 ## Run on host (systemd)
 

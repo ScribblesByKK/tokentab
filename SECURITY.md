@@ -31,11 +31,17 @@ roles or multi-tenancy, and is not designed to be exposed to the internet.
 - **Directories are pulled as a `tar` stream, never with `scp -r`**, because `scp -r` follows symlinks (a link to `~/.ssh`
   would be copied into the cache; a symlink loop fills the disk). The stream is unpacked by hand: only regular files and
   directories are created, names that are absolute, contain `..` or are malformed are dropped, and nothing is ever
-  linked. A pull is aborted past 2 GB (`PULL_MAX_MB`), 500,000 files or 10 minutes, and a failed pull keeps the previous
-  cached copy.
+  linked. A pull is aborted past 2 GB (`PULL_MAX_MB`), 500,000 files or 10 minutes; files that already arrived are kept
+  and the rest resumes on the next sync.
+- **Syncs are incremental.** One listing call per host returns the size and modification time of each agent file (it
+  does not follow symlinks and leaves out credential-looking names), and only new or changed files are requested, by
+  name. A large `.jsonl` log that merely grew is extended from the last byte already held, after re-reading 4 KB of
+  overlap to prove the file was appended to rather than rewritten. The cache is an archive: files the host later
+  deletes (Claude Code prunes old transcripts after 30 days by default) stay in `cache/`.
 - Credential-looking files (`auth*.json`, `*oauth*`, `*credential*`, `*secret*`, `*token*`, `*.pem`, `*.key`, `id_*`,
   `.env`, anything under `.ssh`/`.gnupg`/`.aws`/`.kube`) are never written to the cache, even if an agent keeps them
-  next to its session logs. They are still transmitted over the encrypted SSH channel before being discarded.
+  next to its session logs. Incremental syncs never request them; the very first whole-directory pull may stream them
+  over the encrypted SSH channel before they are discarded.
 - Use a dedicated SSH key for this tool (not your main one) so you can revoke it independently. A forced-command key
   does not work here, because the collector runs short shell commands and `scp` on the remote.
 - A remote that you do not fully trust can still feed crafted log files into the collector. Logs are parsed as data

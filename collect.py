@@ -22,6 +22,8 @@ import urllib.parse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
+from usage_index import UsageIndex
+
 HERE = pathlib.Path(__file__).resolve().parent
 CACHE = pathlib.Path(os.environ.get("CACHE_DIR", str(HERE / "cache")))
 ORIGINS_CACHE_PATH = CACHE / "origins.json"
@@ -158,6 +160,10 @@ def unpack_tar_stream(stream, dest: pathlib.Path, max_bytes: int = PULL_MAX_BYTE
                     with src, open(part, "wb") as out:
                         shutil.copyfileobj(src, out, 1 << 20)
                     os.replace(part, target)
+                    try:
+                        os.utime(target, (m.mtime, m.mtime))   # keep the host's modification time
+                    except OSError:
+                        pass
                 finally:
                     part.unlink(missing_ok=True)
                 stats["files"] += 1
@@ -1141,6 +1147,22 @@ def sync_remote_host(host: str) -> tuple[pathlib.Path | None, bool, str, list[st
     return None, False, "no agent data found", warnings
 
 
+_USAGE_INDEXES: dict[str, UsageIndex] = {}
+
+
+def usage_index_for(path: pathlib.Path) -> UsageIndex:
+    key = str(path)
+    if key not in _USAGE_INDEXES:
+        _USAGE_INDEXES[key] = UsageIndex(path)
+    return _USAGE_INDEXES[key]
+
+
+def close_usage_indexes() -> None:
+    for idx in _USAGE_INDEXES.values():
+        idx.close()
+    _USAGE_INDEXES.clear()
+
+
 def parse_iso_local(ts: str | None) -> datetime.datetime | None:
     if not ts:
         return None
@@ -1175,89 +1197,24 @@ def collect_claude_for_machine(
     args_since = ["--since", since] if since else []
     fake_home = None if home_root == pathlib.Path.home() else home_root
 
-    # 1. Single pass over JSONL logs to gather hourly buckets, unique cwds, and per-(dir,date,model,cwd) / per-session token weights
-    seen_ids: set[str] = set()
+    # 1. Hourly buckets, unique cwds, per-(dir,date,model,cwd) / per-session token weights, titles, branches, effort.
+    #    Read from the incremental index: each log is parsed once, then only the bytes appended since.
     since_iso = f"{since[:4]}-{since[4:6]}-{since[6:8]}" if since and len(since) == 8 else since
-    all_cwds: set[str] = set()
-    dir_cwds: dict[str, Counter[str]] = defaultdict(Counter)
-    # (raw_proj, date, model_stripped) -> Counter[cwd -> tokens]
-    pdm_cwd_tokens: dict[tuple[str, str, str], Counter[str]] = defaultdict(Counter)
-    # sessionId -> Counter[cwd -> tokens]
-    sess_cwd_tokens: dict[str, Counter[str]] = defaultdict(Counter)
-    sess_titles: dict[str, str] = {}
-    sess_branches: dict[str, Counter[str]] = defaultdict(Counter)
-    sess_efforts: dict[str, Counter[str]] = defaultdict(Counter)
-    unreadable_files = 0
-
-    for proj_subdir in sorted(pdir.iterdir()):
-        if not proj_subdir.is_dir():
-            continue
-        raw_proj = proj_subdir.name
-        for jf in proj_subdir.rglob("*.jsonl"):
-            default_sid = jf.stem if jf.parent == proj_subdir else None
-            try:
-                with jf.open("r", errors="ignore") as fh:
-                    for line in fh:
-                        if '"usage"' not in line and '"cwd"' not in line and '"aiTitle"' not in line and '"gitBranch"' not in line:
-                            continue
-                        try:
-                            obj = json.loads(line)
-                        except Exception:
-                            continue
-                        sid_any = obj.get("sessionId") or default_sid
-                        if obj.get("type") == "ai-title" and obj.get("aiTitle") and sid_any:
-                            sess_titles[sid_any] = str(obj["aiTitle"]).strip()[:120]
-                            continue
-                        if sid_any:
-                            gb = obj.get("gitBranch")
-                            if gb and gb != "HEAD":
-                                sess_branches[sid_any][str(gb)] += 1
-                            eff = obj.get("perTurnEffort") or obj.get("effort")
-                            if eff:
-                                sess_efforts[sid_any][str(eff)] += 1
-                        cwd = obj.get("cwd") or ""
-                        if cwd:
-                            all_cwds.add(cwd)
-                            dir_cwds[raw_proj][cwd] += 1
-                        if '"usage"' not in line:
-                            continue
-                        msg = obj.get("message")
-                        if not isinstance(msg, dict):
-                            continue
-                        usage = msg.get("usage")
-                        if not isinstance(usage, dict):
-                            continue
-                        mid = msg.get("id") or obj.get("uuid")
-                        if mid:
-                            if mid in seen_ids:
-                                continue
-                            seen_ids.add(mid)
-                        dt = parse_iso_local(obj.get("timestamp"))
-                        if dt is None:
-                            continue
-                        date_str = dt.strftime("%Y-%m-%d")
-                        if since_iso and date_str < since_iso:
-                            continue
-                        inp = int(usage.get("input_tokens", 0) or 0)
-                        out = int(usage.get("output_tokens", 0) or 0)
-                        cr = int(usage.get("cache_read_input_tokens", 0) or 0)
-                        cw = int(usage.get("cache_creation_input_tokens", 0) or 0)
-                        toks = inp + out + cr + cw
-                        raw_model = str(msg.get("model") or "")
-                        model = strip_model_prefix("claude", raw_model)
-                        if cwd and toks > 0:
-                            if model:
-                                pdm_cwd_tokens[(raw_proj, date_str, model)][cwd] += toks
-                            sid = obj.get("sessionId") or default_sid
-                            if sid:
-                                sess_cwd_tokens[sid][cwd] += toks
-                        key = (date_str, dt.weekday(), dt.hour, machine, "claude")
-                        bucket = hourly_agg[key]
-                        bucket["tokens"] += toks
-                        bucket["events"] += 1
-            except Exception:
-                unreadable_files += 1
-                continue
+    idx = usage_index_for(CACHE / "usage-index.db")
+    istats = idx.update(machine, pdir, parse_iso_local, lambda m: strip_model_prefix("claude", m))
+    agg = idx.aggregates(machine, since_iso)
+    all_cwds: set[str] = agg["all_cwds"]
+    dir_cwds = agg["dir_cwds"]
+    pdm_cwd_tokens = agg["pdm_cwd_tokens"]
+    sess_cwd_tokens = agg["sess_cwd_tokens"]
+    sess_titles = agg["sess_titles"]
+    sess_branches = agg["sess_branches"]
+    sess_efforts = agg["sess_efforts"]
+    for (d, wd, hr), toks, n in agg["hourly"]:
+        bucket = hourly_agg[(d, wd, hr, machine, "claude")]
+        bucket["tokens"] += toks
+        bucket["events"] += n
+    unreadable_files = istats["unreadable"]
 
     if unreadable_files and warnings is not None:
         warnings.append(f"claude: skipped {unreadable_files} unreadable log file(s)")
@@ -1759,6 +1716,7 @@ def main() -> None:
         status[machine]["vendors"] = machine_vendors
 
     resolver.save()
+    close_usage_indexes()
 
     # Allocate daily cost proportionally into hourly buckets for richer hourly cost charts
     cost_by_day_mv: dict[tuple[str, str, str], float] = defaultdict(float)

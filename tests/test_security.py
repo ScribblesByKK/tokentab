@@ -105,8 +105,8 @@ class TestLiveServer(unittest.TestCase):
         (tdir / "dist" / "index.html").write_text("<!doctype html><title>t</title>")
         (tdir / "dist" / "sub").mkdir()
         (tdir / "dist" / "sub" / "x.txt").write_text("x")
-        # server.py resolves dist/ next to itself, so run a copy of the two modules beside our fake dist.
-        for name in ("server.py", "collect.py"):
+        # server.py resolves dist/ next to itself, so run a copy of the modules beside our fake dist.
+        for name in ("server.py", "collect.py", "usage_index.py"):
             (tdir / name).write_text((ROOT / name).read_text())
         import socket
         with socket.socket() as s:
