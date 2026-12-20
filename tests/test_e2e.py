@@ -187,5 +187,105 @@ class TestIncrementalEndToEnd(unittest.TestCase):
         self.assertNotIn(str(self.base), "".join(e.get("detail", "") for e in evs))
 
 
+@unittest.skipUnless(_have_ccusage() or os.environ.get("TOKENTAB_REQUIRE_CCUSAGE") == "1", "ccusage not installed")
+@unittest.skipUnless(os.name == "posix", "the stand-in ssh is a shell script")
+class TestRemoteAndPricingEndToEnd(unittest.TestCase):
+    """The whole pipeline with a second machine: collect.py -> ssh listing -> tar pull -> index -> data.json.
+
+    `ssh` and `scp` on PATH are shell scripts that run the command against a different HOME, so no network is needed."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = pathlib.Path(self._tmp.name)
+        self.home = self.base / "home"
+        self.far = self.base / "far-home"
+        self.home.mkdir()
+        self.far.mkdir()
+        self.repo = fixtures.init_repo(self.base / "work" / "api", "git@github.com:acme/api.git")
+        fixtures.build_claude(self.home, self.repo)
+        self.bin = self.base / "bin"
+        self.bin.mkdir()
+        (self.bin / "ssh").write_text('#!/bin/sh\nfor a; do cmd="$a"; done\n'
+                                      'if [ "$FAKE_SSH_DOWN" = 1 ]; then exit 255; fi\n'
+                                      'HOME="$FAR_HOME" exec sh -c "$cmd"\n')
+        (self.bin / "scp").write_text("#!/bin/sh\nexit 1\n")
+        for f in self.bin.iterdir():
+            f.chmod(0o755)
+        self.config_data = {"machines": {"local": "auto", "remotes": ["far-box"]}, "vendors": {}, "customPricing": {"models": {}},
+                            "since": None, "projectAliases": {}}
+
+    def collect(self, **env_extra) -> dict:
+        config = self.base / "config.json"
+        config.write_text(json.dumps(self.config_data))
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), FAR_HOME=str(self.far), CONFIG_PATH=str(config),
+                   PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", CACHE_DIR=str(self.base / "cache"),
+                   PUBLIC_DATA_PATH=str(self.base / "out" / "public.json"), DIST_DATA_PATH=str(self.base / "out" / "data.json"),
+                   OVERRIDES_PATH=str(self.base / "out" / "overrides.json"), CCUSAGE_TELEMETRY_DISABLED="1",
+                   PYTHONIOENCODING="utf-8", TOKENTAB_PROGRESS="1", **env_extra)
+        (self.base / "out").mkdir(exist_ok=True)
+        proc = subprocess.run([sys.executable, str(ROOT / "collect.py")], env=env, capture_output=True, text=True, encoding="utf-8", timeout=300)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+        self.stdout = proc.stdout
+        return json.loads((self.base / "out" / "data.json").read_text(encoding="utf-8"))
+
+    def far_session(self, sid: str, title: str, usage, model: str | None = None) -> pathlib.Path:
+        rows = fixtures._claude_session(sid, "/srv/far/app", "main", title, "2026-01-14", usage)
+        if model:
+            for r in rows:
+                if r.get("type") == "assistant":
+                    r["message"]["model"] = model
+        path = self.far / ".claude" / "projects" / "-srv-far-app" / f"{sid}.jsonl"
+        fixtures._write_jsonl(path, rows)
+        return path
+
+    def tokens(self, data: dict, machine: str) -> int:
+        return sum(r["totalTokens"] for r in data["daily"] if r["vendor"] == "claude" and r["machine"] == machine)
+
+    def test_a_remote_machine_is_pulled_incrementally_and_reported(self) -> None:
+        sid = "dddddddd-0000-4000-8000-000000000004"
+        path = self.far_session(sid, "Remote work", [(10, 5, 0, 0), (20, 5, 0, 0)])
+        d1 = self.collect()
+        self.assertEqual(self.tokens(d1, "far-box"), 40)
+        self.assertEqual(d1["status"]["far-box"]["sync"]["new"], 1)
+        self.assertIn("Remote work", [s["title"] for s in d1["sessions"] if s["machine"] == "far-box"])
+        evs = [json.loads(l[5:]) for l in self.stdout.splitlines() if l.startswith("@@tt ")]
+        self.assertEqual(evs[0]["machines"][1:], ["far-box"])
+        self.assertIn(("far-box", "fetch"), {(e["machine"], e["step"]) for e in evs if e["t"] == "step" and e["status"] == "done"})
+
+        d2 = self.collect()                                                    # nothing changed on the host
+        self.assertEqual(self.tokens(d2, "far-box"), 40)
+        self.assertEqual((d2["status"]["far-box"]["sync"]["new"], d2["status"]["far-box"]["sync"]["bytes"]), (0, 0))
+
+        row = fixtures._claude_session(sid, "/srv/far/app", "main", "x", "2026-01-14", [(1, 1, 0, 0)])[1]
+        row.update(uuid="far-late", timestamp="2026-01-14T12:00:00.000Z")
+        row["message"]["id"] = "msg_far_late"
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+        d3 = self.collect()
+        self.assertEqual(self.tokens(d3, "far-box"), 42)
+
+        path.unlink()                                                          # the host prunes it: our archive keeps it
+        d4 = self.collect()
+        self.assertEqual(self.tokens(d4, "far-box"), 42)
+
+    def test_a_host_that_is_down_is_reported_and_does_not_stop_the_run(self) -> None:
+        self.far_session("eeeeeeee-0000-4000-8000-000000000005", "Never seen", [(1, 1, 0, 0)])
+        d = self.collect(FAKE_SSH_DOWN="1")
+        self.assertFalse(d["status"]["far-box"]["fresh"])
+        self.assertEqual(self.tokens(d, "far-box"), 0)
+        self.assertGreater(sum(r["totalTokens"] for r in d["daily"] if r["vendor"] == "claude"), 0, "this machine is still reported")
+
+    def test_a_model_with_no_published_price_is_priced_by_the_users_own_rate(self) -> None:
+        self.far_session("ffffffff-0000-4000-8000-000000000006", "Custom model", [(1_000_000, 1_000_000, 0, 0)], model="acme-house-model")
+        d0 = self.collect()
+        self.assertIn("acme-house-model", d0["unpricedModels"], "flagged until a rate is set")
+        self.config_data["customPricing"] = {"models": {"acme-house-model": {"input": 2, "output": 10, "cacheRead": 0, "cacheWrite": 0}}}
+        d1 = self.collect()
+        self.assertNotIn("acme-house-model", d1["unpricedModels"])
+        cost = sum(r["cost"] for r in d1["daily"] if r["machine"] == "far-box" and r["model"].endswith("acme-house-model"))
+        self.assertAlmostEqual(cost, 12.0, places=4)
+
+
 if __name__ == "__main__":
     unittest.main()

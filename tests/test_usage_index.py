@@ -16,7 +16,11 @@ import usage_index  # noqa: E402
 
 
 def parse_ts(ts):
-    return datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")) if ts else None
+    """Like collect.parse_iso_local: a bad or missing timestamp is None, not an error."""
+    try:
+        return datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")) if ts else None
+    except ValueError:
+        return None
 
 
 def strip(m: str) -> str:
@@ -159,6 +163,58 @@ class TestUsageIndex(unittest.TestCase):
         self.assertEqual(self.tokens(), 0)
         self.update()
         self.assertEqual(self.tokens(), 10)
+
+    def test_junk_lines_non_objects_and_events_without_usable_fields_are_skipped(self) -> None:
+        p = self.log()
+        good = line("ok", "2026-01-01T10:00:00+00:00", toks=5)
+        p.write_bytes(
+            b"\n" + b"not json but has \"usage\" in it\n" + b"[1, 2, \"usage\"]\n"
+            + b'{"sessionId":"s1","message":"usage is a string","timestamp":"2026-01-01T10:00:00Z"}\n'
+            + b'{"sessionId":"s1","message":{"usage":"x"},"timestamp":"2026-01-01T10:00:00Z"}\n'
+            + b'{"sessionId":"s1","message":{"usage":{"input_tokens":3}},"timestamp":"nonsense-time"}\n'
+            + b'{"type":"user","message":{"content":"a line that mentions neither of the markers"}}\n'
+            + good)
+        self.update()
+        self.assertEqual(self.tokens(), 5)
+        again = self.update()
+        self.assertEqual((again["parsed"], again["appended"]), (0, 0), "damaged lines are not read again")
+
+    def test_a_file_that_cannot_be_read_is_counted_and_the_rest_still_indexed(self) -> None:
+        a, b = self.log("a.jsonl"), self.log("b.jsonl")
+        a.write_bytes(line("a", "2026-01-01T10:00:00+00:00", toks=1, sid="a"))
+        b.write_bytes(line("b", "2026-01-01T10:00:00+00:00", toks=2, sid="b"))
+        real_stat = pathlib.Path.stat
+
+        def stat(self_, *args, **kw):
+            if self_.name == "a.jsonl":
+                raise PermissionError("denied")
+            return real_stat(self_, *args, **kw)
+
+        from unittest import mock
+        with mock.patch.object(pathlib.Path, "stat", stat):
+            st = self.update()
+        self.assertEqual((st["unreadable"], st["files"]), (1, 2))
+        self.assertEqual(self.tokens(), 2)
+        real_open = pathlib.Path.open
+
+        def opener(self_, *args, **kw):
+            if self_.name == "b.jsonl":
+                raise PermissionError("denied")
+            return real_open(self_, *args, **kw)
+
+        b.write_bytes(line("b", "2026-01-01T10:00:00+00:00", toks=2, sid="b") + line("b2", "2026-01-01T11:00:00+00:00", toks=9, sid="b"))
+        with mock.patch.object(pathlib.Path, "open", opener):
+            st = self.update()
+        self.assertGreaterEqual(st["unreadable"], 1)
+        self.assertEqual(self.update()["unreadable"], 0)
+        self.assertEqual(self.tokens(), 12)
+
+    def test_reading_the_tail_of_a_file_that_is_still_zero_bytes_in(self) -> None:
+        p = self.log()
+        p.write_bytes(b"")
+        self.assertEqual(usage_index.UsageIndex._read_tail(p, 0), b"")
+        self.update()
+        self.assertEqual(self.tokens(), 0)
 
 
 def normalise(agg: dict) -> dict:

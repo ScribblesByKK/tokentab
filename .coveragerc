@@ -1,0 +1,17 @@
+# Used by CI (and `python -m coverage run`): the collector also runs as a subprocess in the end-to-end tests,
+# so child processes are measured too (see the "coverage" job in .github/workflows/ci.yml).
+[run]
+branch = True
+parallel = True
+source = .
+omit =
+    */tests/*
+    */tools/*
+    */node_modules/*
+    */site-packages/*
+    */covenv/*
+
+[report]
+fail_under = 88
+show_missing = False
+skip_empty = True

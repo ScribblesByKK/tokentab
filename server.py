@@ -301,7 +301,7 @@ def discover_hosts_and_vendors() -> dict:
         except Exception as e:
             print(f"  [warn] failed to read config {CONFIG_FILE}: {e}", file=sys.stderr)
     ssh_hosts = [h for h in _parse_ssh_config_hosts() if h != local_name]
-    all_remotes = sorted(set(configured_remotes) | set(ssh_hosts))
+    all_remotes = sorted((set(configured_remotes) | set(ssh_hosts)) - {local_name})
     results = [_probe_host_vendors(local_name, is_local=True)]
     if all_remotes:
         with ThreadPoolExecutor(max_workers=min(6, len(all_remotes))) as ex:
