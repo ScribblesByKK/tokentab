@@ -47,7 +47,8 @@ Only these locations, on this machine and on each remote (under the home directo
 | Antigravity | `.gemini/antigravity-cli/brain`, `conversation_summaries.db` |
 | OpenCode | `.local/share/opencode` |
 | GitHub Copilot CLI | `.copilot/session-state` |
-| Amp, Droid, Codebuff, Hermes, pi, Goose, Kilo and others | their session folders or databases, see `REMOTE_VENDOR_SPECS` in `collect.py` |
+| pi-agent | `.pi/agent/sessions` (read directly: each session gets its project from its working directory, like Claude Code's) |
+| Amp, Droid, Codebuff, Hermes, Goose, Kilo and others | their session folders or databases, see `REMOTE_VENDOR_SPECS` in `collect.py` |
 
 Never copied, even if they sit next to the logs: `auth*.json`, `*oauth*`, `*credential*`, `*secret*`, `*token*`, `*.pem`,
 `*.key`, `id_*`, `.env`, and anything under `.ssh`, `.gnupg`, `.aws` or `.kube`.

@@ -1741,6 +1741,165 @@ def collect_antigravity_for_machine(
     return found
 
 
+def _pi_first_text(content) -> str:
+    """First line of text in a pi message's content (a string or a list of content blocks)."""
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        text = next((b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"), "")
+    else:
+        text = ""
+    line = next((ln.strip() for ln in str(text).splitlines() if ln.strip()), "")
+    return line[:80]
+
+
+def collect_pi_for_machine(
+    machine: str,
+    home_root: pathlib.Path,
+    since: str | None,
+    aliases: dict[str, str],
+    pricing: dict,
+    resolver: OriginResolver,
+    host_online: bool,
+    daily_rows: list[dict],
+    session_rows: list[dict],
+    hourly_agg: dict,
+    unpriced: set[str],
+    warnings: list[str] | None = None,
+) -> bool:
+    """pi-agent sessions, read directly so each session gets its project (from its cwd) like Claude Code's do.
+
+    A session file (~/.pi/agent/sessions/<dir>/<time>_<id>.jsonl) starts with {"type": "session", "id", "cwd"};
+    assistant messages carry usage {input, output, cacheRead, cacheWrite, cost: {total}} and the model. pi prices
+    the call itself (local models cost 0); customPricing overrides a zero cost. Model names keep ccusage's "[pi] "
+    prefix so older rows and these line up.
+    """
+    sdir = home_root / ".pi" / "agent" / "sessions"
+    if not sdir.is_dir():
+        return False
+    since_iso = f"{since[:4]}-{since[4:6]}-{since[6:8]}" if since and len(since) == 8 else since
+    parsed: list[dict] = []
+    unreadable = 0
+    for f in sorted(sdir.rglob("*.jsonl")):
+        sess = {"id": "", "cwd": "", "title": "", "events": []}
+        try:
+            with f.open(encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    if obj.get("type") == "session":
+                        sess["id"] = str(obj.get("id") or sess["id"])
+                        sess["cwd"] = str(obj.get("cwd") or sess["cwd"])
+                        continue
+                    msg = obj.get("message")
+                    if obj.get("type") != "message" or not isinstance(msg, dict):
+                        continue
+                    if msg.get("role") == "user" and not sess["title"]:
+                        sess["title"] = _pi_first_text(msg.get("content"))
+                    usage = msg.get("usage")
+                    if msg.get("role") != "assistant" or not isinstance(usage, dict):
+                        continue
+                    dt = parse_iso_local(obj.get("timestamp"))
+                    if dt is None:
+                        continue
+                    toks = [int(usage.get(k, 0) or 0) for k in ("input", "output", "cacheRead", "cacheWrite")]
+                    if not sum(toks):
+                        continue
+                    cost_obj = usage.get("cost")
+                    sess["events"].append((dt, f"[pi] {msg.get('model') or 'unknown'}", *toks,
+                                           float(cost_obj.get("total", 0) or 0) if isinstance(cost_obj, dict) else None))
+        except OSError:
+            unreadable += 1
+            continue
+        if not sess["id"]:
+            sess["id"] = f.stem.rsplit("_", 1)[-1]
+        if sess["events"]:
+            parsed.append(sess)
+    if unreadable and warnings is not None:
+        warnings.append(f"pi: skipped {unreadable} unreadable session file(s)")
+    if not parsed:
+        return False
+
+    resolver.resolve_batch(machine, {s["cwd"] for s in parsed if s["cwd"]}, host_online=host_online)
+    agg: dict[tuple[str, str, str], dict] = defaultdict(lambda: {"inp": 0, "out": 0, "cr": 0, "cw": 0, "cost": 0.0, "unpriced": False})
+    for s in parsed:
+        proj = resolver.project_for_cwd(machine, s["cwd"]) if s["cwd"] else f"({VENDOR_LABELS['pi']})"
+        tot = {"inp": 0, "out": 0, "cr": 0, "cw": 0, "cost": 0.0}
+        models: set[str] = set()
+        first = last = None
+        any_unpriced = False
+        for dt, model, inp, out, cr, cw, cost in s["events"]:
+            date_str = dt.strftime("%Y-%m-%d")
+            if since_iso and date_str < since_iso:
+                continue
+            missing = cost is None
+            if not cost:
+                override = custom_cost(model, inp, out, cr, cw, pricing)
+                if override is not None:
+                    cost, missing = override, False
+            cost = cost or 0.0
+            if missing:
+                unpriced.add(model)
+            b = agg[(date_str, proj, model)]
+            b["inp"] += inp; b["out"] += out; b["cr"] += cr; b["cw"] += cw; b["cost"] += cost
+            b["unpriced"] = b["unpriced"] or missing
+            h = hourly_agg[(date_str, dt.weekday(), dt.hour, machine, "pi")]
+            h["tokens"] += inp + out + cr + cw
+            h["events"] += 1
+            h["cost"] += cost
+            for k, v in (("inp", inp), ("out", out), ("cr", cr), ("cw", cw), ("cost", cost)):
+                tot[k] += v
+            models.add(model)
+            any_unpriced = any_unpriced or missing
+            first = dt if first is None or dt < first else first
+            last = dt if last is None or dt > last else last
+        if first is None:
+            continue
+        session_rows.append({
+            "id": s["id"],
+            "title": s["title"] or s["id"][:8],
+            "machine": machine,
+            "vendor": "pi",
+            "project": proj,
+            "worktree": resolver.worktree_for_cwd(machine, s["cwd"]) if s["cwd"] else None,
+            "branch": None,
+            "effort": None,
+            "firstActivity": first.isoformat(),
+            "lastActivity": last.isoformat(),
+            "cost": round(tot["cost"], 6),
+            "inputTokens": tot["inp"],
+            "outputTokens": tot["out"],
+            "cacheReadTokens": tot["cr"],
+            "cacheWriteTokens": tot["cw"],
+            "totalTokens": tot["inp"] + tot["out"] + tot["cr"] + tot["cw"],
+            "models": sorted(models),
+            "unpriced": any_unpriced,
+        })
+    for (date_str, proj, model), b in sorted(agg.items()):
+        daily_rows.append({
+            "date": date_str,
+            "machine": machine,
+            "vendor": "pi",
+            "project": proj,
+            "model": model,
+            "cost": round(b["cost"], 6),
+            "inputTokens": b["inp"],
+            "outputTokens": b["out"],
+            "cacheReadTokens": b["cr"],
+            "cacheWriteTokens": b["cw"],
+            "totalTokens": b["inp"] + b["out"] + b["cr"] + b["cw"],
+            "unpriced": b["unpriced"],
+        })
+    return bool(agg)
+
+
 def collect_other_ccusage_vendors(
     ccbin: list[str],
     machine: str,
@@ -1861,6 +2020,14 @@ def main() -> None:
             machine_vendors.append("antigravity")
             handled.add("antigravity")
             detected_vendors.add("antigravity")
+        if collect_pi_for_machine(
+            machine, home_root, since, aliases, pricing,
+            resolver, host_online, daily_rows, session_rows, hourly_agg, unpriced,
+            warnings=machine_warnings,
+        ):
+            machine_vendors.append("pi")
+            handled.add("pi")
+            detected_vendors.add("pi")
 
         other = collect_other_ccusage_vendors(ccbin, machine, home_root, since, pricing, daily_rows, unpriced, handled)
         for v in sorted(other):
