@@ -506,6 +506,10 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if length <= 0 or length > 256_000:
+                    # Read a modestly oversized body before answering: closing with it unread resets the connection,
+                    # and the client may then never see the 400 (seen on macOS).
+                    if 0 < length <= 1_000_000:
+                        self.rfile.read(length)
                     self._send_json(400, {"error": "invalid request body size"})
                     return
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
