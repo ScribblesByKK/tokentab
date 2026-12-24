@@ -95,33 +95,8 @@ export function SyncControl({ generated, timezone, status, warnings = [], vendor
   const btn = 'inline-flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-stone-200 transition cursor-pointer'
   const edge = 'border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900'
 
-  const trigger = desktop ? (
-    <div className={`inline-flex items-stretch rounded-lg overflow-hidden ${edge}`}>
-      <button
-        type="button"
-        onClick={onSync}
-        disabled={refreshing}
-        title="Sync all machines now"
-        className={`${btn} px-2.5 py-1.5 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:cursor-wait`}
-      >
-        <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-amber-700 dark:text-amber-400' : ''}`} aria-hidden="true" />
-        <span>{refreshing ? 'Syncing' : 'Sync'}</span>
-      </button>
-      <button
-        ref={anchorRef}
-        type="button"
-        onClick={() => setOpen(o => !o)}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        title="Machines and sync details"
-        className={`${btn} px-2.5 py-1.5 border-l border-stone-300 dark:border-stone-700 ${trouble ? 'bg-amber-50 dark:bg-amber-950/40' : ''} hover:bg-stone-100 dark:hover:bg-stone-800`}
-      >
-        {dot}
-        <span className="tabular-nums">{chipText}</span>
-        <ChevronDown className={`w-3 h-3 text-stone-500 dark:text-stone-400 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
-      </button>
-    </div>
-  ) : (
+  // One control: it shows the state and opens the panel, where "Sync now" lives.
+  const trigger = (
     <button
       ref={anchorRef}
       type="button"
@@ -129,11 +104,12 @@ export function SyncControl({ generated, timezone, status, warnings = [], vendor
       aria-haspopup="dialog"
       aria-expanded={open}
       aria-label={refreshing ? `Syncing, ${compactText}` : `Sync status, last synced ${compactText}`}
-      className={`${btn} ${edge} rounded-lg h-10 px-2.5 ${trouble ? 'bg-amber-50 dark:bg-amber-950/40' : ''}`}
+      title="Machines and sync"
+      className={`${btn} ${edge} rounded-lg h-10 sm:h-9 px-2.5 hover:bg-stone-100 dark:hover:bg-stone-800 ${trouble ? 'bg-amber-50 dark:bg-amber-950/40' : ''}`}
     >
-      {refreshing ? dot : <RefreshCw className="w-4 h-4" aria-hidden="true" />}
-      <span className="tabular-nums">{compactText}</span>
-      {!refreshing && trouble && dot}
+      {dot}
+      <span className="tabular-nums">{desktop ? chipText : compactText}</span>
+      <ChevronDown className={`w-3 h-3 text-stone-500 dark:text-stone-400 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
     </button>
   )
 

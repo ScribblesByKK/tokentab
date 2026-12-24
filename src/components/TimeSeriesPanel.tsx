@@ -205,12 +205,12 @@ export function TimeSeriesPanel({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap text-xs">
-          <div className="inline-flex rounded-lg border border-stone-200 dark:border-stone-700 overflow-hidden">
+          <div className="inline-flex h-8 rounded-lg border border-stone-200 dark:border-stone-700 overflow-hidden">
             {(['daily', 'weekly', 'monthly'] as Granularity[]).map(g => (
               <button
                 key={g}
                 onClick={() => setGranularity(g)}
-                className={`px-2.5 py-1 capitalize cursor-pointer transition ${
+                className={`px-2.5 capitalize cursor-pointer transition ${
                   granularity === g
                     ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900 font-medium'
                     : 'text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
@@ -221,13 +221,13 @@ export function TimeSeriesPanel({
             ))}
           </div>
 
-          <div className="inline-flex rounded-lg border border-stone-200 dark:border-stone-700 overflow-hidden">
+          <div className="inline-flex h-8 rounded-lg border border-stone-200 dark:border-stone-700 overflow-hidden">
             {(['vendor', 'model', 'machine'] as StackBy[]).map(s => (
               <button
                 key={s}
                 onClick={() => setStackBy(s)}
                 disabled={useHourly && s === 'model'}
-                className={`px-2.5 py-1 capitalize cursor-pointer transition disabled:opacity-35 ${
+                className={`px-2.5 capitalize cursor-pointer transition disabled:opacity-35 ${
                   stackBy === s
                     ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900 font-medium'
                     : 'text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
@@ -241,7 +241,7 @@ export function TimeSeriesPanel({
           {!useHourly && prevRows.length > 0 && (
             <button
               onClick={() => setComparePrev(c => !c)}
-              className={`px-2.5 py-1 rounded-lg border cursor-pointer transition ${
+              className={`h-8 px-2.5 rounded-lg border cursor-pointer transition ${
                 comparePrev
                   ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-medium'
                   : 'border-stone-200 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
@@ -253,7 +253,7 @@ export function TimeSeriesPanel({
 
           <button
             onClick={() => setCumulative(c => !c)}
-            className={`px-2.5 py-1 rounded-lg border cursor-pointer transition ${
+            className={`h-8 px-2.5 rounded-lg border cursor-pointer transition ${
               cumulative
                 ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 font-medium'
                 : 'border-stone-200 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'

@@ -30,7 +30,7 @@ While a sync runs the server reads progress lines from the collector and the das
 (connect and list, fetch, read, match repositories, price) with counts. Those lines are only printed when the server
 asks for them, so running `collect.py` by hand stays quiet.
 
-The **Sync** button and the status next to it sit together in the top bar. The status opens a panel that stays open until
+The sync status in the top bar opens a panel with **Sync now**. The panel stays open until
 you close it: while a sync runs it shows a progress bar and one line per machine (what it is doing now), and afterwards
 it keeps a one-line summary (machines synced, files and bytes moved, time taken) with a line per machine. Machines that
 need attention open by themselves; click any machine to see its steps. On a phone the panel is a bottom sheet.

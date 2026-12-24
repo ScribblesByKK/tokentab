@@ -168,10 +168,10 @@ export function OutcomesPanel({
                 <TrendingUp className="w-4 h-4 text-amber-500" />
                 Possible outcomes — {monthLabel(targetYm)}
               </h2>
-              <div className="inline-flex rounded-md border border-stone-200 dark:border-stone-700 overflow-hidden text-[10px]">
+              <div className="inline-flex h-8 rounded-lg border border-stone-200 dark:border-stone-700 overflow-hidden text-xs">
                 <button
                   onClick={() => setModel('percentile')}
-                  className={`px-2 py-0.5 cursor-pointer transition ${
+                  className={`px-2.5 cursor-pointer transition ${
                     model === 'percentile'
                       ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900 font-medium'
                       : 'text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800'
@@ -181,7 +181,7 @@ export function OutcomesPanel({
                 </button>
                 <button
                   onClick={() => setModel('linear')}
-                  className={`px-2 py-0.5 cursor-pointer transition ${
+                  className={`px-2.5 cursor-pointer transition ${
                     model === 'linear'
                       ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900 font-medium'
                       : 'text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800'

@@ -90,7 +90,7 @@ Put their SSH names in `config.json`:
 { "machines": { "local": "auto", "remotes": ["work-laptop", "mac-mini", "gaming-pc"] } }
 ```
 
-Then press **Sync**. Each name must work as `ssh work-laptop` from the host without a password prompt; the
+Then open the sync status in the header and press **Sync now**. Each name must work as `ssh work-laptop` from the host without a password prompt; the
 [next page](add-a-machine.md) shows how to set that up.
 
 ## Set what you pay

@@ -361,7 +361,7 @@ export function FilterBar({
           <div
             role="group"
             aria-label="Quick date presets"
-            className="inline-flex items-center p-0.5 rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800"
+            className="inline-flex items-stretch h-10 sm:h-9 p-0.5 rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800"
           >
             {QUICK_PRESETS.map(opt => {
               const active = preset === opt.id
@@ -369,7 +369,7 @@ export function FilterBar({
                 <button
                   key={opt.id}
                   onClick={() => onPresetChange(opt.id)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+                  className={`px-2.5 rounded-md text-xs font-medium transition cursor-pointer ${
                     active
                       ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-white shadow-xs'
                       : 'text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200'
@@ -383,13 +383,13 @@ export function FilterBar({
 
           {/* Unified Date Range & Month Picker Popover */}
           <div className="relative flex items-center" ref={dateRef}>
-            <div className="inline-flex items-center rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 overflow-hidden">
+            <div className="inline-flex items-stretch h-10 sm:h-9 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 overflow-hidden">
               <button
                 onClick={() => stepPeriod(-1)}
                 disabled={preset === 'all'}
                 title="Previous period ( [ )"
                 aria-label="Previous period"
-                className="px-1.5 py-1.5 text-stone-500 hover:text-stone-900 dark:hover:text-white hover:bg-stone-50 dark:hover:bg-stone-800 disabled:opacity-30 cursor-pointer"
+                className="px-2 text-stone-500 hover:text-stone-900 dark:hover:text-white hover:bg-stone-50 dark:hover:bg-stone-800 disabled:opacity-30 cursor-pointer"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
@@ -402,7 +402,7 @@ export function FilterBar({
                 }}
                 aria-haspopup="dialog"
                 aria-expanded={dateOpen}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-stone-800 dark:text-stone-100 hover:bg-stone-50 dark:hover:bg-stone-800 border-x border-stone-100 dark:border-stone-800 cursor-pointer tabular-nums"
+                className="inline-flex items-center gap-1.5 px-2.5 text-xs font-medium text-stone-800 dark:text-stone-100 hover:bg-stone-50 dark:hover:bg-stone-800 border-x border-stone-100 dark:border-stone-800 cursor-pointer tabular-nums"
               >
                 <Calendar className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                 <span>{formatRangeDisplay(range)}</span>
@@ -414,7 +414,7 @@ export function FilterBar({
                 disabled={!canStepForward}
                 title="Next period ( ] )"
                 aria-label="Next period"
-                className="px-1.5 py-1.5 text-stone-500 hover:text-stone-900 dark:hover:text-white hover:bg-stone-50 dark:hover:bg-stone-800 disabled:opacity-30 cursor-pointer"
+                className="px-2 text-stone-500 hover:text-stone-900 dark:hover:text-white hover:bg-stone-50 dark:hover:bg-stone-800 disabled:opacity-30 cursor-pointer"
               >
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
@@ -441,7 +441,7 @@ export function FilterBar({
             <button
               onClick={onSelectAllVendors}
               aria-pressed={selectedVendors.length === 0}
-              className={`shrink-0 min-h-8 px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+              className={`shrink-0 h-9 px-2.5 rounded-md text-xs font-medium transition cursor-pointer ${
                 selectedVendors.length === 0
                   ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900'
                   : 'text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
@@ -456,7 +456,7 @@ export function FilterBar({
                   key={v.id}
                   onClick={() => onToggleVendor(v.id)}
                   aria-pressed={active}
-                  className={`shrink-0 whitespace-nowrap min-h-8 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition cursor-pointer ${
+                  className={`shrink-0 whitespace-nowrap h-9 inline-flex items-center gap-1.5 px-2.5 rounded-md text-xs font-medium border transition cursor-pointer ${
                     active
                       ? 'border-stone-900 dark:border-stone-200 bg-stone-100 dark:bg-stone-800 text-stone-900 dark:text-white'
                       : 'border-transparent text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
@@ -477,7 +477,7 @@ export function FilterBar({
                 onClick={() => { setVendorOpen(o => !o); setDateOpen(false); setFiltersOpen(false) }}
                 aria-haspopup="dialog"
                 aria-expanded={vendorOpen}
-                className={`inline-flex items-center gap-1.5 min-h-10 px-2.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 h-10 sm:h-9 px-2.5 rounded-lg border text-xs font-medium cursor-pointer ${
                   selectedVendors.length > 0
                     ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
                     : 'border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-700 dark:text-stone-200'
@@ -538,7 +538,7 @@ export function FilterBar({
               }}
               aria-haspopup="dialog"
               aria-expanded={filtersOpen}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 h-10 sm:h-9 px-2.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
                 activeDimCount > 0
                   ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
                   : 'border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-700 dark:text-stone-200 hover:bg-stone-50 dark:hover:bg-stone-800'
@@ -565,10 +565,10 @@ export function FilterBar({
             )}
           </div>
 
-          <div className="inline-flex p-0.5 rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800 text-xs">
+          <div className="inline-flex items-stretch h-10 sm:h-9 p-0.5 rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800 text-xs">
             <button
               onClick={() => onMetricChange('cost')}
-              className={`px-2 py-1 rounded-md font-medium cursor-pointer transition ${
+              className={`px-3 rounded-md font-medium cursor-pointer transition ${
                 metric === 'cost'
                   ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-white shadow-xs'
                   : 'text-stone-500 dark:text-stone-400'
@@ -578,7 +578,7 @@ export function FilterBar({
             </button>
             <button
               onClick={() => onMetricChange('tokens')}
-              className={`px-2 py-1 rounded-md font-medium cursor-pointer transition ${
+              className={`px-3 rounded-md font-medium cursor-pointer transition ${
                 metric === 'tokens'
                   ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-white shadow-xs'
                   : 'text-stone-500 dark:text-stone-400'

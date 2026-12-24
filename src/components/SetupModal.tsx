@@ -185,7 +185,7 @@ export function SetupModal({ open, onClose, onTriggerSync, refreshing }: SetupMo
               <button
                 onClick={runDiscover}
                 disabled={scanning}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-900 dark:bg-amber-500 text-white dark:text-stone-950 font-medium cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-stone-900 dark:bg-amber-500 text-white dark:text-stone-950 font-medium cursor-pointer disabled:opacity-60"
               >
                 {scanning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Radar className="w-3.5 h-3.5" />}
                 {scanning ? 'Scanning…' : 'Scan SSH hosts'}
@@ -315,14 +315,14 @@ export function SetupModal({ open, onClose, onTriggerSync, refreshing }: SetupMo
           <button
             onClick={onTriggerSync}
             disabled={refreshing}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-900 dark:bg-amber-500 text-white dark:text-stone-950 font-medium cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-stone-900 dark:bg-amber-500 text-white dark:text-stone-950 font-medium cursor-pointer disabled:opacity-60"
           >
             {refreshing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             {refreshing ? 'Syncing…' : 'Sync now'}
           </button>
           <button
             onClick={onClose}
-            className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+            className="h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
           >
             Close
           </button>
