@@ -27,7 +27,7 @@ report all stay on disk on the machine that runs it.
 
 ## Try it without installing anything
 
-The [live demo](demo/index.html) is the real dashboard on invented data. Press **Sync** to watch a made-up run.
+The [live demo](demo/index.html) is the real dashboard on invented data. Open the sync status in the header and press **Sync now** to watch a made-up run.
 
 ## Where to go next
 

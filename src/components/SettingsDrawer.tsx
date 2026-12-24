@@ -216,14 +216,14 @@ export function SettingsDrawer({
         <div className="px-5 py-3.5 border-t border-stone-200 dark:border-stone-800 flex items-center justify-between gap-2">
           <button
             onClick={onReset}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-medium hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-medium hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Reset to config.json
           </button>
           <button
             onClick={exportConfigSnippet}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-900 dark:bg-amber-500 text-white dark:text-stone-950 text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-stone-900 dark:bg-amber-500 text-white dark:text-stone-950 text-xs font-medium cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             Export JSON

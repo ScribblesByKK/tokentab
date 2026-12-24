@@ -44,7 +44,7 @@ Names must be plain aliases or DNS names (letters, digits, `.`, `_`, `-`). Anyth
 ```
 
 Or open **Setup** in the dashboard: it reads your `~/.ssh/config`, probes each host and shows which agents it found.
-Then press **Sync**.
+Then open the sync status in the header and press **Sync now**.
 
 ## Linux
 
@@ -86,7 +86,7 @@ Only the known agent folders listed in [How it works](how-it-works.md#what-is-re
 ## Sleeping machines
 
 A machine that is off at 06:00 shows as unreachable for that run and the others are unaffected. Nothing is lost: the pull
-is incremental, so the next sync that finds it awake fetches everything it missed. Press **Sync** after waking it.
+is incremental, so the next sync that finds it awake fetches everything it missed. Run a sync after waking it.
 
 ## Something is wrong
 

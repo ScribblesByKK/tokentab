@@ -46,7 +46,7 @@ password.
 
 ## The page is empty or says "No usage data yet"
 
-No sync has finished. Press **Sync** and watch the status. If it fails, the flyout shows the step and the message. Run the
+No sync has finished. Open the sync status in the header, press **Sync now** and watch. If it fails, the flyout shows the step and the message. Run the
 collector in a terminal to see everything: `python3 collect.py`.
 
 ## An agent or a machine is missing
