@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
@@ -20,11 +21,31 @@ function keepPrivateDataOut(): Plugin {
   }
 }
 
+// The installable app: dist/sw.js with the list of files to keep for offline use (src/pwa/sw.js).
+function serviceWorker(): Plugin {
+  const icons = fs.readdirSync(path.resolve(__dirname, 'public/icons')).map(f => `icons/${f}`)
+  return {
+    name: 'tokentab-service-worker',
+    apply: 'build',
+    generateBundle(_, bundle) {
+      const files = ['./', 'manifest.webmanifest', ...icons.sort(), ...Object.keys(bundle).filter(f => f !== 'index.html').sort()]
+      const template = fs.readFileSync(path.resolve(__dirname, 'src/pwa/sw.js'), 'utf8')
+      // index.html names the hashed assets, so these cover every change to what is cached.
+      const hash = crypto.createHash('sha256').update(template).update(JSON.stringify(files))
+      for (const f of ['index.html', 'public/manifest.webmanifest', ...icons.map(i => `public/${i}`)]) {
+        hash.update(fs.readFileSync(path.resolve(__dirname, f)))
+      }
+      const source = template.replace("'__VERSION__'", `'${hash.digest('hex').slice(0, 12)}'`).replace('__PRECACHE__', JSON.stringify(files))
+      this.emitFile({ type: 'asset', fileName: 'sw.js', source })
+    },
+  }
+}
+
 export default defineConfig(({ mode }) => ({
   // The demo is hosted under a path (…/solutions/tokentab/demo/) as well as at a root, so its assets are relative.
   base: mode === 'demo' ? './' : '/',
   define: { __DEMO__: JSON.stringify(mode === 'demo') },
-  plugins: [react(), tailwindcss(), ...(mode === 'demo' ? [keepPrivateDataOut()] : [])],
+  plugins: [react(), tailwindcss(), ...(mode === 'demo' ? [keepPrivateDataOut()] : [serviceWorker()])],
   server: {
     host: '127.0.0.1',
     port: 5173,

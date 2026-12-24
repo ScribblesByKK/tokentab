@@ -73,6 +73,15 @@ python3 collect.py          # collect once
 python3 server.py           # http://127.0.0.1:8791 (REFRESH_HOUR=6 adds a daily refresh)
 ```
 
+## Install it as an app
+
+The dashboard is a web app you can install: "Install" in Chrome or Edge's address bar, **Share → Add to Home Screen** on
+iOS. When the server cannot be reached (laptop asleep, away from your network) it still opens, shows the data it last
+loaded and says how old it is. Syncing and saving to the server need the server.
+
+Browsers only allow this on `localhost` or over HTTPS. To use it from a phone, serve Tokentab over HTTPS, for example
+with [`tailscale serve`](how-it-works.md). A plain `http://` address works as before but cannot open offline.
+
 ## Add your other machines
 
 Put their SSH names in `config.json`:

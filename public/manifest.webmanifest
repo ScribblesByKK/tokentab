@@ -1,0 +1,16 @@
+{
+  "name": "Tokentab",
+  "short_name": "Tokentab",
+  "description": "What your AI coding agents cost, across every machine you use.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#14110f",
+  "theme_color": "#14110f",
+  "icons": [
+    { "src": "icons/tokentab-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/tokentab-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/tokentab-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

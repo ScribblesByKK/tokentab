@@ -14,7 +14,7 @@ const { Resvg } = require('@resvg/resvg-js');
 const polar = (r, deg) => [24 + r * Math.cos((deg * Math.PI) / 180), 24 + r * Math.sin((deg * Math.PI) / 180)];
 const f2 = (n) => +n.toFixed(2);
 
-function svg({ small = false } = {}) {
+function svg({ small = false, maskable = false } = {}) {
   const R = small ? 13.5 : 14, W = small ? 7 : 5.4;      // gauge radius and stroke
   const start = 135, sweep = 270, fill = 0.7;              // gauge runs 135deg -> 405deg, 70% full
   const arc = (from, to) => {
@@ -30,12 +30,15 @@ function svg({ small = false } = {}) {
   <filter id="glow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="1.6"/></filter>
   <filter id="drop" x="-20%" y="-20%" width="140%" height="150%" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="0.8"/><feOffset dy="1"/><feComponentTransfer><feFuncA type="linear" slope="0.35"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
   </defs>
-  <rect x="2.5" y="2.5" width="43" height="43" rx="${small ? 10 : 11}" fill="url(#plate)"${detail ? ' filter="url(#drop)"' : ''}/>${detail ? `
-  <rect x="3" y="3" width="42" height="42" rx="10.5" fill="none" stroke="#fff" stroke-opacity="0.09"/>` : ''}
+  ${maskable
+    // Android crops maskable icons to its own shape: fill the whole square and keep the gauge inside the safe zone.
+    ? `<rect width="48" height="48" fill="url(#plate)"/><g transform="translate(4.8 4.8) scale(0.8)">`
+    : `<rect x="2.5" y="2.5" width="43" height="43" rx="${small ? 10 : 11}" fill="url(#plate)"${detail ? ' filter="url(#drop)"' : ''}/>${detail ? `
+  <rect x="3" y="3" width="42" height="42" rx="10.5" fill="none" stroke="#fff" stroke-opacity="0.09"/>` : ''}`}
   <path d="${arc(start, start + sweep)}" fill="none" stroke="#3b342e" stroke-width="${W}" stroke-linecap="round"/>
   <path d="${arc(start, endDeg)}" fill="none" stroke="url(#amber)" stroke-width="${W}" stroke-linecap="round"/>${detail ? `
   <circle cx="${f2(ex)}" cy="${f2(ey)}" r="4.2" fill="#f59e0b" opacity="0.55" filter="url(#glow)"/>` : ''}
-  <circle cx="${f2(ex)}" cy="${f2(ey)}" r="${small ? 4.3 : 3.5}" fill="url(#dot)"/>
+  <circle cx="${f2(ex)}" cy="${f2(ey)}" r="${small ? 4.3 : 3.5}" fill="url(#dot)"/>${maskable ? '</g>' : ''}
 </svg>
 `;
 }
@@ -57,8 +60,9 @@ const out = path.resolve(process.argv[2] || 'icons');
 fs.mkdirSync(out, { recursive: true });
 const full = svg(), small = svg({ small: true });
 fs.writeFileSync(path.join(out, 'tokentab.svg'), full);
-for (const s of [16, 24, 32, 48, 64, 128, 180, 256, 512]) {
+for (const s of [16, 24, 32, 48, 64, 128, 180, 192, 256, 512]) {
   fs.writeFileSync(path.join(out, s === 180 ? 'apple-touch-icon.png' : `tokentab-${s}.png`), png(s <= 24 ? small : full, s));
 }
+fs.writeFileSync(path.join(out, 'tokentab-maskable-512.png'), png(svg({ maskable: true }), 512));
 fs.writeFileSync(path.join(out, 'favicon.ico'), ico([16, 24, 32, 48, 64, 256].map((size) => ({ size, data: png(size <= 24 ? small : full, size) }))));
 console.log(`wrote icon set to ${out}`);

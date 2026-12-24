@@ -23,6 +23,10 @@ roles or multi-tenancy, and is not designed to be exposed to the internet.
 - Responses carry a strict `Content-Security-Policy`, `X-Frame-Options: DENY` and `nosniff`; directory listings are off and
   only `dist/` is ever served.
 
+- Offline use keeps a copy of the report (`data.json`) in the browser's storage on each device that has opened the
+  dashboard over `localhost` or HTTPS. It can be read on that device without `DASHBOARD_PASSWORD` while the server is
+  unreachable. Clearing the site's data in the browser removes it.
+
 ## Remote hosts
 
 - Hosts must be plain SSH aliases or DNS names (`[A-Za-z0-9._-]`, not starting with `-`). Anything else is ignored, so a

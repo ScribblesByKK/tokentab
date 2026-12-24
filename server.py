@@ -404,6 +404,7 @@ def _daily_scheduler(target_hour: int) -> None:
 class DashboardHandler(http.server.SimpleHTTPRequestHandler):
     bind_host = "127.0.0.1"
     timeout = 20  # drop connections that stall mid-request (slowloris)
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".webmanifest": "application/manifest+json"}
 
     def _deny(self, code: int, message: str, extra: dict | None = None) -> None:
         body = json.dumps({"error": message}).encode("utf-8")
@@ -455,6 +456,8 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self) -> None:
         for k, v in SECURITY_HEADERS.items():
             self.send_header(k, v)
+        if self.path.split("?", 1)[0] == "/sw.js":
+            self.send_header("Cache-Control", "no-cache")  # so an updated dashboard is noticed on the next visit
         if self.path.split("?", 1)[0] == "/data.json":
             self.send_header("Cache-Control", "no-store")
         super().end_headers()

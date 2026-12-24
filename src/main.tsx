@@ -16,6 +16,19 @@ try {
   // storage unavailable (private mode): nothing to migrate
 }
 
+// Installable, and opens offline with the last data (src/pwa/sw.js). Not in the demo, whose data is invented, nor in
+// `npm run dev`. Browsers allow it on https and on localhost only.
+if (!__DEMO__ && import.meta.env.PROD && 'serviceWorker' in navigator) {
+  const link = document.createElement('link')
+  link.rel = 'manifest'
+  link.href = `${import.meta.env.BASE_URL}manifest.webmanifest`
+  link.crossOrigin = 'use-credentials' // otherwise the manifest is fetched without the dashboard password
+  document.head.append(link)
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(e => console.warn('offline support unavailable:', e))
+  })
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

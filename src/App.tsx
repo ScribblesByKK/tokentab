@@ -77,6 +77,7 @@ export default function App() {
   const [payload, setPayload] = useState<SpendPayload | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [offline, setOffline] = useState(false) // showing the copy the service worker saved, not the server's data
 
   // Theme: light, dark or follow the device. ?theme= and ?palette= force a choice for links and screenshots.
   const [themePref, setThemePref] = useState<ThemePref>(() => readThemePref(localStorage, new URLSearchParams(window.location.search).get('theme')))
@@ -170,12 +171,27 @@ export default function App() {
       if (!res.ok) throw new Error(`HTTP ${res.status} loading data.json`)
       const json: SpendPayload = await res.json()
       setPayload(json)
+      setOffline(res.headers.has('X-Tokentab-Cached'))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       if (!silent) setLoading(false)
     }
   }, [])
+
+  // Look for the server again when the network returns or the app is brought back to the front.
+  useEffect(() => {
+    if (!offline) return
+    const retry = () => {
+      if (document.visibilityState === 'visible') void fetchData(true)
+    }
+    window.addEventListener('online', retry)
+    document.addEventListener('visibilitychange', retry)
+    return () => {
+      window.removeEventListener('online', retry)
+      document.removeEventListener('visibilitychange', retry)
+    }
+  }, [offline, fetchData])
 
   const pollSyncUntilDone = useCallback(async () => {
     for (let i = 0; i < 180; i++) {
@@ -560,6 +576,17 @@ export default function App() {
         demo={DEMO}
         live={live}
       />
+
+      {offline && (
+        <div role="status" className="bg-amber-100 text-amber-950 dark:bg-amber-950 dark:text-amber-100 text-xs">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex items-center justify-between gap-3">
+            <span>Offline: can’t reach Tokentab. Showing data saved {new Date(payload.generated).toLocaleString()}.</span>
+            <button type="button" onClick={() => void fetchData(true)} className="shrink-0 min-h-8 px-2 font-semibold underline cursor-pointer">
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 flex flex-col gap-4">
         <FilterBar
