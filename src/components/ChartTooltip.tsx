@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { Rectangle, type BarShapeProps } from 'recharts'
 
 export interface TooltipItem {
   name?: string | number
@@ -57,6 +58,34 @@ export function ChartTooltip({
       {footer && <div className="mt-1.5 pt-1 border-t border-stone-100 dark:border-stone-800 text-[11px] text-stone-500 dark:text-stone-400">{footer}</div>}
     </div>
   )
+}
+
+/**
+ * Returns a Recharts `<Bar shape>` renderer that rounds the top corners only when the bar is the
+ * highest non-zero segment in its stack for that datum, so every column top looks consistent.
+ */
+export function stackedTopRoundedBar(stackKeys: readonly string[], key: string, r = 4) {
+  const idx = stackKeys.indexOf(key)
+  const above = idx >= 0 ? stackKeys.slice(idx + 1) : []
+  return (props: BarShapeProps) => {
+    const { x, y, width, height, fill, fillOpacity, stroke, strokeWidth, payload } = props
+    if (!height || height <= 0 || !width || width <= 0 || x == null || y == null) return <g />
+    const rec = payload as Record<string, unknown> | undefined
+    const isTop = above.every(k => Number(rec?.[k] ?? 0) <= 0)
+    return (
+      <Rectangle
+        x={x}
+        y={y}
+        width={width}
+        height={height}
+        fill={fill}
+        fillOpacity={fillOpacity}
+        stroke={stroke}
+        strokeWidth={strokeWidth}
+        radius={isTop ? [r, r, 0, 0] : [0, 0, 0, 0]}
+      />
+    )
+  }
 }
 
 export function percentile(values: number[], p: number): number {
