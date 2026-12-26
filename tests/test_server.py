@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import functools
+import gzip
 import http.server
 import json
 import os
@@ -83,6 +84,37 @@ class TestRoutes(ServerCase):
         code, hdrs, body = self.req("/data.json?x=1")
         self.assertEqual((code, json.loads(body)), (200, {"a": 1}))
         self.assertEqual(hdrs["Cache-Control"], "no-store")
+        self.assertEqual(hdrs["Vary"], "Accept-Encoding")
+        self.assertNotIn("Content-Encoding", hdrs)
+
+    def test_data_json_gzip_negotiation_and_cache_invalidation(self) -> None:
+        first_payload = {"rows": [{"date": "2026-12-26", "model": "opus-4", "cost": 1.23}] * 50}
+        server.DATA_FILE.write_text(json.dumps(first_payload))
+        code, hdrs, gz_body = self.req("/data.json", headers={"Accept-Encoding": "deflate, gzip"})
+        self.assertEqual(code, 200)
+        self.assertEqual(hdrs["Content-Encoding"], "gzip")
+        self.assertEqual(hdrs["Vary"], "Accept-Encoding")
+        self.assertEqual(json.loads(gzip.decompress(gz_body)), first_payload)
+        self.assertLess(len(gz_body), len(json.dumps(first_payload).encode()))
+
+        # gzip;q=0 opts out
+        code, hdrs, raw_body = self.req("/data.json", headers={"Accept-Encoding": "gzip;q=0, br"})
+        self.assertEqual(code, 200)
+        self.assertNotIn("Content-Encoding", hdrs)
+        self.assertEqual(json.loads(raw_body), first_payload)
+
+        # Updating data.json invalidates the cached compressed body
+        second_payload = {"rows": [{"date": "2026-12-27", "model": "sonnet-4", "cost": 2.5}]}
+        server.DATA_FILE.write_text(json.dumps(second_payload))
+        code, hdrs, gz_body2 = self.req("/data.json", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(code, 200)
+        self.assertEqual(hdrs["Content-Encoding"], "gzip")
+        self.assertEqual(json.loads(gzip.decompress(gz_body2)), second_payload)
+
+        self.assertFalse(server._accepts_gzip(None))
+        self.assertFalse(server._accepts_gzip("br"))
+        self.assertFalse(server._accepts_gzip("gzip;q=bad"))
+        self.assertTrue(server._accepts_gzip("gzip;q=0.5"))
 
     def test_status_reports_the_running_state(self) -> None:
         code, st = self.json("/api/status")
