@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { applyOverrides } from '../src/utils/pricing.ts'
+import { applyOverrides, findRate } from '../src/utils/pricing.ts'
 import type { SpendPayload, UserOverrides } from '../src/types.ts'
 
 function basePayload(): SpendPayload {
@@ -95,4 +95,67 @@ test('applyOverrides keeps unpricedModels when no rate matches', () => {
   const res = applyOverrides(payload, { vendorOverrides: {}, modelRates: {} })
   assert.deepEqual(res.unpricedModels, ['gemini-helium-high'])
   assert.equal(res.hourly[0].cost, 0)
+})
+
+test('findRate matches exact and longest boundary-delimited prefix only', () => {
+  const rBase = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }
+  const rSpecific = { input: 3, output: 4, cacheRead: 0, cacheWrite: 0 }
+  const rates = {
+    'qwen3-coder': rBase,
+    'qwen3-coder:30b': rSpecific,
+    'gpt-4': rBase,
+    'gpt-4o-mini': rSpecific,
+  }
+  assert.equal(findRate('qwen3-coder', rates), rBase)
+  assert.equal(findRate('qwen3-coder:30b', rates), rSpecific)
+  assert.equal(findRate('qwen3-coder:14b', rates), rBase)
+  assert.equal(findRate('qwen3-coder-instruct', rates), rBase)
+  assert.equal(findRate('gpt-4-turbo', rates), rBase)
+  assert.equal(findRate('gpt-4o-mini', rates), rSpecific)
+  assert.equal(findRate('gpt-4o', rates), undefined)
+  assert.equal(findRate('my-gpt-4', rates), undefined)
+  assert.equal(findRate('unknown', { '': rBase }), undefined)
+})
+
+test('applyOverrides handles multi-model sessions without clobbering priced totals', () => {
+  const payload = basePayload()
+  payload.sessions = [
+    {
+      ...payload.sessions[0],
+      id: 'multi-unpriced',
+      models: ['unpriced-a', 'unpriced-b'],
+      cost: 0,
+      unpriced: true,
+    },
+    {
+      ...payload.sessions[0],
+      id: 'multi-priced',
+      models: ['claude-sonnet-4', 'unpriced-b'],
+      cost: 12.5,
+      unpriced: false,
+    },
+  ]
+
+  const partial = applyOverrides(payload, {
+    vendorOverrides: {},
+    modelRates: {
+      'unpriced-b': { input: 2, output: 10, cacheRead: 0.5, cacheWrite: 0 },
+    },
+  })
+  // Matched models[1] so cost updates from $0 to $8, but stays unpriced because unpriced-a has no rate
+  assert.equal(partial.sessions[0].cost, 8)
+  assert.equal(partial.sessions[0].unpriced, true)
+  // Already-priced multi-model session keeps its exact ccusage cost
+  assert.equal(partial.sessions[1].cost, 12.5)
+  assert.equal(partial.sessions[1].unpriced, false)
+
+  const complete = applyOverrides(payload, {
+    vendorOverrides: {},
+    modelRates: {
+      'unpriced-a': { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+      'unpriced-b': { input: 2, output: 10, cacheRead: 0.5, cacheWrite: 0 },
+    },
+  })
+  assert.equal(complete.sessions[0].unpriced, false)
+  assert.equal(complete.sessions[1].cost, 12.5)
 })

@@ -73,10 +73,17 @@ export async function deleteServerOverrides(): Promise<boolean> {
   }
 }
 
-function findRate(model: string, rates: Record<string, ModelRate>): ModelRate | undefined {
+const RATE_KEY_BOUNDARY = new Set([':', '-', '/', '@', '.', '_'])
+
+export function findRate(model: string, rates: Record<string, ModelRate>): ModelRate | undefined {
   if (rates[model]) return rates[model]
-  const key = Object.keys(rates).find(k => k && (model.includes(k) || k.includes(model)))
-  return key ? rates[key] : undefined
+  let bestKey = ''
+  for (const k of Object.keys(rates)) {
+    if (!k || k.length >= model.length || !model.startsWith(k)) continue
+    const boundary = RATE_KEY_BOUNDARY.has(k[k.length - 1]) || RATE_KEY_BOUNDARY.has(model[k.length])
+    if (boundary && k.length > bestKey.length) bestKey = k
+  }
+  return bestKey ? rates[bestKey] : undefined
 }
 
 export function computeRateCost(
@@ -129,14 +136,31 @@ export function applyOverrides(payload: SpendPayload, overrides: UserOverrides):
   })
 
   const sessions = payload.sessions.map(s => {
-    const model = s.models[0]
-    if (!model) return s
-    const rate = findRate(model, mergedRates)
-    if (rate && (s.unpriced || overrides.modelRates[model])) {
-      return {
-        ...s,
-        cost: computeRateCost(rate, s.inputTokens, s.outputTokens, s.cacheReadTokens, s.cacheWriteTokens),
-        unpriced: false,
+    if (s.models.length === 0) return s
+    if (s.models.length === 1) {
+      const model = s.models[0]
+      const rate = findRate(model, mergedRates)
+      if (rate && (s.unpriced || overrides.modelRates[model])) {
+        return {
+          ...s,
+          cost: computeRateCost(rate, s.inputTokens, s.outputTokens, s.cacheReadTokens, s.cacheWriteTokens),
+          unpriced: false,
+        }
+      }
+      return s
+    }
+    // Multi-model sessions only carry aggregate token totals, so avoid overwriting ccusage's exact per-model cost
+    // when the session is already priced. For fully unpriced sessions, apply the first matching rate and clear the
+    // unpriced flag only once every model in the session has a rate.
+    if (s.unpriced && s.cost === 0) {
+      const matches = s.models.map(m => findRate(m, mergedRates))
+      const firstRate = matches.find((r): r is ModelRate => Boolean(r))
+      if (firstRate) {
+        return {
+          ...s,
+          cost: computeRateCost(firstRate, s.inputTokens, s.outputTokens, s.cacheReadTokens, s.cacheWriteTokens),
+          unpriced: matches.some(r => !r),
+        }
       }
     }
     return s

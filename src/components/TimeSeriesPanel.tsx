@@ -12,7 +12,7 @@ import {
   YAxis,
 } from 'recharts'
 import type { DailyRow, DateRange, Granularity, HourlyRow, MetricMode, StackBy, VendorMeta } from '../types'
-import { daysBetweenInclusive, eachDate, shortDateLabel, weekStartIso } from '../utils/date'
+import { daysBetweenInclusive, eachDate, previousRange, shortDateLabel, weekStartIso } from '../utils/date'
 import { fmtTokens, fmtUsd, fmtUsdCompact } from '../utils/format'
 import { useTheme } from '../theme/ThemeContext'
 import { ChartTooltip } from './ChartTooltip'
@@ -107,15 +107,13 @@ export function TimeSeriesPanel({
       const pMap = new Map<string, number>()
       if (granularity === 'daily') {
         const curSpan = eachDate(range.start, range.end)
-        const prevDates = Array.from(new Set(prevRows.map(r => r.date))).sort()
-        const pStart = prevDates[0]
-        if (pStart && curSpan.length <= 180) {
+        if (curSpan.length <= 180) {
+          const prevRange = previousRange(range)
+          const prevSpan = eachDate(prevRange.start, prevRange.end)
           prevRows.forEach(r => pMap.set(r.date, (pMap.get(r.date) ?? 0) + (metric === 'cost' ? r.cost : r.totalTokens)))
-          const allPrevKeys = Array.from(pMap.keys()).sort()
           let run = 0
-          for (let i = 0; i < curSpan.length; i++) {
-            const pk = allPrevKeys[i]
-            const v = pk ? (pMap.get(pk) ?? 0) : 0
+          for (let i = 0; i < prevSpan.length; i++) {
+            const v = pMap.get(prevSpan[i]) ?? 0
             run += v
             prevSeries.push(cumulative ? run : v)
           }

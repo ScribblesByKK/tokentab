@@ -792,7 +792,7 @@ export default function App() {
 
       <footer className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 text-[11px] text-stone-400 flex flex-wrap items-center justify-between gap-2 border-t border-stone-200/70 dark:border-stone-800/70 mt-6">
         <span>API-equivalent costs via ccusage & session logs · Use [ / ] to step dates</span>
-        <span>Auto-refreshes daily at 06:00 via systemd timer</span>
+        <span>{DEMO ? 'Demo data · generated in your browser' : 'Auto-syncs on your schedule · local and private'}</span>
       </footer>
 
       <SettingsDrawer
