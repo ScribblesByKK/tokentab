@@ -340,8 +340,8 @@ export function OutcomesPanel({
                     )}
                   />
                   <Legend formatter={v => <span className="text-xs text-stone-700 dark:text-stone-200">{String(v)}</span>} />
-                  <Bar dataKey="billed" name="Est. Billed" fill={R.positive} radius={[0, 4, 4, 0]} barSize={14} />
-                  <Bar dataKey="apiValue" name="API Value" fill={R.accent} radius={[0, 4, 4, 0]} barSize={14} />
+                  <Bar dataKey="billed" name="Est. Billed" fill={R.positive} barSize={14} />
+                  <Bar dataKey="apiValue" name="API Value" fill={R.accent} barSize={14} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
