@@ -23,17 +23,17 @@ function keepPrivateDataOut(): Plugin {
 
 // The installable app: dist/sw.js with the list of files to keep for offline use (src/pwa/sw.js).
 function serviceWorker(): Plugin {
-  const icons = fs.readdirSync(path.resolve(__dirname, 'public/icons')).map(f => `icons/${f}`)
+  const icons = fs.readdirSync(path.resolve(import.meta.dirname, 'public/icons')).map(f => `icons/${f}`)
   return {
     name: 'tokentab-service-worker',
     apply: 'build',
     generateBundle(_, bundle) {
       const files = ['./', 'manifest.webmanifest', ...icons.sort(), ...Object.keys(bundle).filter(f => f !== 'index.html').sort()]
-      const template = fs.readFileSync(path.resolve(__dirname, 'src/pwa/sw.js'), 'utf8')
+      const template = fs.readFileSync(path.resolve(import.meta.dirname, 'src/pwa/sw.js'), 'utf8')
       // index.html names the hashed assets, so these cover every change to what is cached.
       const hash = crypto.createHash('sha256').update(template).update(JSON.stringify(files))
       for (const f of ['index.html', 'public/manifest.webmanifest', ...icons.map(i => `public/${i}`)]) {
-        hash.update(fs.readFileSync(path.resolve(__dirname, f)))
+        hash.update(fs.readFileSync(path.resolve(import.meta.dirname, f)))
       }
       const source = template.replace("'__VERSION__'", `'${hash.digest('hex').slice(0, 12)}'`).replace('__PRECACHE__', JSON.stringify(files))
       this.emitFile({ type: 'asset', fileName: 'sw.js', source })
@@ -53,10 +53,10 @@ export default defineConfig(({ mode }) => ({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          react: ['react', 'react-dom'],
-          recharts: ['recharts'],
-          icons: ['lucide-react'],
+        manualChunks(id) {
+          if (id.includes('node_modules/recharts') || id.includes('node_modules/d3-') || id.includes('node_modules/victory-vendor')) return 'recharts'
+          if (id.includes('node_modules/lucide-react')) return 'icons'
+          if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) return 'react'
         },
       },
     },

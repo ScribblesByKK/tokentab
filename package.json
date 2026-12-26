@@ -14,19 +14,20 @@
     "stage:site": "node tools/site/stage.mjs"
   },
   "dependencies": {
-    "lucide-react": "^0.511.0",
+    "lucide-react": "^1.90.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "recharts": "^2.15.3"
+    "recharts": "^3.11.3"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.7",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
-    "@vitejs/plugin-react": "^4.4.1",
-    "marked": "^18.4.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "esbuild": "^0.28.2",
+    "marked": "^18.4.1",
     "tailwindcss": "^4.1.7",
-    "typescript": "^5.8.3",
-    "vite": "^6.3.5"
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
   }
 }

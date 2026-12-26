@@ -43,7 +43,7 @@ Collector:
 | `PUBLIC_DATA_PATH` | `./public/data.json` | Second copy for `npm run dev`. |
 | `OVERRIDES_PATH` | next to `PUBLIC_DATA_PATH` | Plan and price edits made in the page. |
 | `PULL_MAX_MB` | `2048` | Abort a pull after this many megabytes. |
-| `CCUSAGE_VERSION` | `20.1.2` | ccusage release to use when it has to be fetched with `npx`. |
+| `CCUSAGE_VERSION` | `20.1.4` | ccusage release to use when it has to be fetched with `npx`. |
 
 In Docker the compose file sets the paths to `/app/config.json`, `/app/cache` and `/app/data`.
 

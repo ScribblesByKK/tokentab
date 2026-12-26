@@ -11,7 +11,7 @@ COPY public ./public
 RUN npm run build
 
 # Fetch standalone ccusage static binary for the current architecture
-ARG CCUSAGE_VERSION=20.1.2
+ARG CCUSAGE_VERSION=20.1.4
 RUN npm install --prefix /tmp/ccu --no-save ccusage@${CCUSAGE_VERSION} \
     && cp /tmp/ccu/node_modules/@ccusage/ccusage-linux-*/bin/ccusage /tmp/ccusage-bin \
     && chmod +x /tmp/ccusage-bin
