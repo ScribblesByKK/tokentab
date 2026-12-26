@@ -21,7 +21,7 @@ Set each agent's billing and monthly fee under **Plans** (or in `config.json`). 
 
 ## Where prices come from
 
-Per-token prices come from [ccusage](https://github.com/ryoppippi/ccusage) (version 20.1.2, pinned), which uses the LiteLLM
+Per-token prices come from [ccusage](https://github.com/ryoppippi/ccusage) (version 20.1.4, pinned), which uses the LiteLLM
 price table. Tokentab does not fetch prices itself. Pinning means a price change appears when you upgrade Tokentab,
 not silently.
 

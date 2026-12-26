@@ -43,7 +43,7 @@ SSH_HARDENING = [
     "-o", "ClearAllForwardings=yes",  # ignore any LocalForward/RemoteForward from ssh_config
     "-o", "PermitLocalCommand=no",
 ]
-CCUSAGE_VERSION = os.environ.get("CCUSAGE_VERSION", "20.1.2")  # pinned: never run "latest" unattended
+CCUSAGE_VERSION = os.environ.get("CCUSAGE_VERSION", "20.1.4")  # pinned: never run "latest" unattended
 
 
 def valid_host(host: object) -> bool:
@@ -416,7 +416,7 @@ VENDOR_LABELS = {
 }
 
 # Safe remote paths to mirror per vendor (never sync OAuth tokens, auth.json, or credential files).
-# Covers all 20 coding agent CLIs supported by ccusage 20.1.2 (matches VENDOR_LABELS).
+# Covers all 20 coding agent CLIs supported by ccusage 20.1.4 (matches VENDOR_LABELS).
 REMOTE_VENDOR_SPECS = [
     # Claude Code
     {"vendor": "claude", "remote_rel": ".claude/projects", "local_rel": ".claude/projects", "is_dir": True},

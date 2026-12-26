@@ -2,9 +2,9 @@ import type { ReactNode } from 'react'
 
 export interface TooltipItem {
   name?: string | number
-  value?: number | string | (string | number)[]
+  value?: number | string | readonly (string | number)[]
   color?: string
-  dataKey?: string | number
+  dataKey?: string | number | ((obj: unknown) => unknown)
 }
 
 export function ChartTooltip({
@@ -17,7 +17,7 @@ export function ChartTooltip({
   footer,
 }: {
   active?: boolean
-  payload?: TooltipItem[]
+  payload?: readonly TooltipItem[]
   label?: string | number
   valueFormatter?: (val: number, name: string) => string
   labelFormatter?: (key: string) => string
@@ -38,7 +38,7 @@ export function ChartTooltip({
       )}
       <div className="space-y-1">
         {payload.map((p, idx) => {
-          const rawKey = String(p.name ?? p.dataKey ?? idx)
+          const rawKey = String(p.name ?? (typeof p.dataKey === 'function' ? undefined : p.dataKey) ?? idx)
           const displayName = labelFormatter ? labelFormatter(rawKey) : rawKey
           const numVal = Number(p.value ?? 0)
           return (
