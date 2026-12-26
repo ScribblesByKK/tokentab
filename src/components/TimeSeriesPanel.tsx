@@ -15,7 +15,7 @@ import type { DailyRow, DateRange, Granularity, HourlyRow, MetricMode, StackBy, 
 import { daysBetweenInclusive, eachDate, previousRange, shortDateLabel, weekStartIso } from '../utils/date'
 import { fmtTokens, fmtUsd, fmtUsdCompact } from '../utils/format'
 import { useTheme } from '../theme/ThemeContext'
-import { ChartTooltip } from './ChartTooltip'
+import { ChartTooltip, stackedTopRoundedBar } from './ChartTooltip'
 import { usePersistedState } from '../utils/storage'
 
 interface TimeSeriesPanelProps {
@@ -318,7 +318,7 @@ export function TimeSeriesPanel({
                     dataKey={k}
                     stackId="1"
                     fill={col}
-                    radius={i === seriesKeys.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]}
+                    shape={stackedTopRoundedBar(seriesKeys, k)}
                     maxBarSize={42}
                   />
                 )

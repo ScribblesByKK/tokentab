@@ -3,8 +3,10 @@ import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveCo
 import { AlertCircle, Zap } from 'lucide-react'
 import type { DailyRow, VendorMeta } from '../types'
 import { fmtPct, fmtTokens, fmtUsd } from '../utils/format'
-import { ChartTooltip } from './ChartTooltip'
+import { ChartTooltip, stackedTopRoundedBar } from './ChartTooltip'
 import { useTheme } from '../theme/ThemeContext'
+
+const TOKEN_STACK_KEYS = ['cr', 'cw', 'out', 'inp'] as const
 
 interface TokensPanelProps {
   rows: DailyRow[]
@@ -168,10 +170,10 @@ export function TokensPanel({ rows, vendorMap, unpricedModels, onOpenSettings }:
                   )}
                 />
                 <Legend formatter={v => <span className="text-xs text-stone-700 dark:text-stone-200">{String(v)}</span>} />
-                <Bar dataKey="cr" name="Cache Read" stackId="a" fill={R.tokens.cacheRead} maxBarSize={56} />
-                <Bar dataKey="cw" name="Cache Write" stackId="a" fill={R.tokens.cacheWrite} maxBarSize={56} />
-                <Bar dataKey="out" name="Output" stackId="a" fill={R.tokens.output} maxBarSize={56} />
-                <Bar dataKey="inp" name="Input" stackId="a" fill={R.tokens.input} radius={[4, 4, 0, 0]} maxBarSize={56} />
+                <Bar dataKey="cr" name="Cache Read" stackId="a" fill={R.tokens.cacheRead} shape={stackedTopRoundedBar(TOKEN_STACK_KEYS, 'cr')} maxBarSize={56} />
+                <Bar dataKey="cw" name="Cache Write" stackId="a" fill={R.tokens.cacheWrite} shape={stackedTopRoundedBar(TOKEN_STACK_KEYS, 'cw')} maxBarSize={56} />
+                <Bar dataKey="out" name="Output" stackId="a" fill={R.tokens.output} shape={stackedTopRoundedBar(TOKEN_STACK_KEYS, 'out')} maxBarSize={56} />
+                <Bar dataKey="inp" name="Input" stackId="a" fill={R.tokens.input} shape={stackedTopRoundedBar(TOKEN_STACK_KEYS, 'inp')} maxBarSize={56} />
               </BarChart>
             </ResponsiveContainer>
           </div>
