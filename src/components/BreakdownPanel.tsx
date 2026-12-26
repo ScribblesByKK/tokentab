@@ -302,7 +302,7 @@ export function BreakdownPanel({
                     />
                   )}
                 />
-                <Bar yAxisId="left" dataKey="value" name={metric === 'cost' ? 'Cost' : 'Tokens'} fill={R.accent} radius={[4, 4, 0, 0]} maxBarSize={42} />
+                <Bar yAxisId="left" dataKey="value" name={metric === 'cost' ? 'Cost' : 'Tokens'} fill={R.accent} maxBarSize={42} />
                 <Line yAxisId="right" type="monotone" dataKey="cumPct" name="Cumulative %" stroke={R.secondary} strokeWidth={2} strokeDasharray="5 3" dot={{ r: 3 }} />
               </ComposedChart>
             </ResponsiveContainer>
