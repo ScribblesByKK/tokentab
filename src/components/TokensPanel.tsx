@@ -64,7 +64,7 @@ export function TokensPanel({ rows, vendorMap, unpricedModels, onOpenSettings }:
       // Rough heuristic: cache read is ~90% cheaper than standard input ($3/1M baseline)
       estCacheSavings: (cr / 1_000_000) * 2.7,
     }
-  }, [rows, vendorMap])
+  }, [rows, vendorMap, R.tokens])
 
   const axisColor = R.axis
   const gridColor = R.grid

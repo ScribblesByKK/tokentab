@@ -31,9 +31,9 @@ const SNIPPETS: Record<PlatformTab, { title: string; note: string; code: string 
   docker: {
     title: 'Docker Compose (recommended)',
     note: 'Self-scheduling via REFRESH_HOUR=6. Uses network_mode: host so Tailscale MagicDNS works unchanged.',
-    code: `git clone https://github.com/ScribblesByKK/tokentab.git
-cd tokentab
-cp config.example.json config.json   # add your hosts under machines.remotes
+    code: `mkdir tokentab && cd tokentab
+curl -fsSLO https://raw.githubusercontent.com/ScribblesByKK/tokentab/main/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/ScribblesByKK/tokentab/main/config.example.json -o config.json
 docker compose up -d`,
   },
   linux: {
@@ -179,7 +179,7 @@ export function SetupModal({ open, onClose, onTriggerSync, refreshing }: SetupMo
                   1. Detect hosts & agents (read-only SSH probe)
                 </h3>
                 <p className="text-stone-500 dark:text-stone-400 mt-0.5">
-                  Reads <code>~/.ssh/config</code> and probes each reachable host for Claude, Antigravity, Codex, Gemini, Copilot, and OpenCode.
+                  Reads <code>~/.ssh/config</code> and probes each reachable host for Claude Code, Codex CLI, Gemini CLI, Copilot CLI, OpenCode, Antigravity, pi-agent and other supported agents.
                 </p>
               </div>
               <button

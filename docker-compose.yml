@@ -48,3 +48,10 @@ services:
       - ${HOME}/.ssh:${HOME}/.ssh:ro
       - ${HOME}/.claude/projects:${HOME}/.claude/projects:ro
       - ${HOME}/.gemini/antigravity-cli:${HOME}/.gemini/antigravity-cli:ro
+      # Uncomment any other agents installed on this host (mount log folders only, not credential files):
+      # - ${HOME}/.codex/sessions:${HOME}/.codex/sessions:ro
+      # - ${HOME}/.codex/archived_sessions:${HOME}/.codex/archived_sessions:ro
+      # - ${HOME}/.gemini/tmp:${HOME}/.gemini/tmp:ro
+      # - ${HOME}/.copilot/session-state:${HOME}/.copilot/session-state:ro
+      # - ${HOME}/.local/share/opencode:${HOME}/.local/share/opencode:ro
+      # - ${HOME}/.pi/agent/sessions:${HOME}/.pi/agent/sessions:ro
