@@ -44,6 +44,7 @@ export function TimeSeriesPanel({
 
   const rangeDays = useMemo(() => daysBetweenInclusive(range.start, range.end), [range])
   const useHourly = rangeDays <= 2 && granularity === 'daily' && hourlyRows.length > 0
+  const hourlyHasModels = useMemo(() => hourlyRows.some(hr => Boolean(hr.model)), [hourlyRows])
 
   const { chartData, seriesKeys } = useMemo(() => {
     const totalsByKey = new Map<string, number>()
@@ -56,7 +57,12 @@ export function TimeSeriesPanel({
       }
       for (const hr of hourlyRows) {
         const bk = `${String(hr.hour).padStart(2, '0')}:00`
-        const sk = stackBy === 'machine' ? hr.machine : hr.vendor
+        const sk =
+          stackBy === 'machine'
+            ? hr.machine
+            : stackBy === 'model' && hourlyHasModels
+              ? (hr.model || 'unknown')
+              : hr.vendor
         const val = metric === 'cost' ? hr.cost : hr.tokens
         if (!bucketMap.has(bk)) bucketMap.set(bk, {})
         const rec = bucketMap.get(bk)!
@@ -176,7 +182,7 @@ export function TimeSeriesPanel({
       })
 
     return { chartData: ordered, seriesKeys: finalKeys }
-  }, [rows, prevRows, hourlyRows, range, metric, granularity, stackBy, cumulative, comparePrev, useHourly])
+  }, [rows, prevRows, hourlyRows, range, metric, granularity, stackBy, cumulative, comparePrev, useHourly, hourlyHasModels])
 
   const labelFor = (k: string) => {
     if (k === '__prev__') return 'Prev period'
@@ -197,7 +203,7 @@ export function TimeSeriesPanel({
             {useHourly ? ' (Hourly)' : ' over time'}
           </h2>
           <p className="text-xs text-stone-500 dark:text-stone-400">
-            Stacked by {useHourly && stackBy === 'model' ? 'vendor' : stackBy} ·{' '}
+            Stacked by {useHourly && stackBy === 'model' && !hourlyHasModels ? 'vendor' : stackBy} ·{' '}
             {useHourly ? 'auto-hourly for short range' : `${granularity} rollup`}
           </p>
         </div>
@@ -224,7 +230,7 @@ export function TimeSeriesPanel({
               <button
                 key={s}
                 onClick={() => setStackBy(s)}
-                disabled={useHourly && s === 'model'}
+                disabled={useHourly && s === 'model' && !hourlyHasModels}
                 className={`px-2.5 capitalize cursor-pointer transition disabled:opacity-35 ${
                   stackBy === s
                     ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900 font-medium'

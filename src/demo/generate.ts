@@ -117,10 +117,10 @@ export function generateDemoPayload(now: Date = new Date()): SpendPayload {
     r.inp += inp; r.out += out; r.cr += cr; r.cw += cw
     rows.set(key, r)
   }
-  const addHour = (date: string, machine: string, hour: number, c: number, tokens: number, events: number) => {
+  const addHour = (date: string, machine: string, hour: number, model: string, c: number, tokens: number, events: number) => {
     const dow = (parseIsoDate(date).getDay() + 6) % 7
-    const key = `${date}|${hour}|${machine}`
-    const h = hourly.get(key) ?? { date, dow, hour, machine, vendor: 'claude', cost: 0, tokens: 0, events: 0 }
+    const key = `${date}|${hour}|${machine}|${model}`
+    const h = hourly.get(key) ?? { date, dow, hour, machine, vendor: 'claude', model, cost: 0, tokens: 0, events: 0 }
     h.cost += c; h.tokens += tokens; h.events += events
     hourly.set(key, h)
   }
@@ -182,7 +182,7 @@ export function generateDemoPayload(now: Date = new Date()): SpendPayload {
             // spread the session over its hours
             for (let h = 0; h < lengthH; h++) {
               const share = (0.6 + rnd() * 0.8) / lengthH
-              addHour(date, m.id, (startHour + h) % 24, c * share, Math.round((inp + out + cr + cw) * share), 4 + Math.floor(rnd() * 30))
+              addHour(date, m.id, (startHour + h) % 24, model, c * share, Math.round((inp + out + cr + cw) * share), 4 + Math.floor(rnd() * 30))
             }
           } else {
             addRow(date, m.id, vendor, `(${VENDORS.find(v => v.id === vendor)!.label})`, model, inp, out, cr, cw)

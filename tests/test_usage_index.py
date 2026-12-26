@@ -27,10 +27,11 @@ def strip(m: str) -> str:
     return m[len("claude-"):] if m.startswith("claude-") else m
 
 
-def line(mid: str, ts: str, toks: int = 10, cwd: str = "/work/app", sid: str = "s1", extra: dict | None = None) -> bytes:
+def line(mid: str, ts: str, toks: int = 10, cwd: str = "/work/app", sid: str = "s1", model: str = "claude-sonnet-4",
+         extra: dict | None = None) -> bytes:
     obj = {"sessionId": sid, "cwd": cwd, "timestamp": ts, "uuid": "u-" + mid,
-           "message": {"id": mid, "model": "claude-sonnet-4", "usage": {"input_tokens": toks, "output_tokens": 0,
-                                                                         "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+           "message": {"id": mid, "model": model, "usage": {"input_tokens": toks, "output_tokens": 0,
+                                                            "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
     obj.update(extra or {})
     return (json.dumps(obj) + "\n").encode()
 
@@ -215,6 +216,23 @@ class TestUsageIndex(unittest.TestCase):
         self.assertEqual(usage_index.UsageIndex._read_tail(p, 0), b"")
         self.update()
         self.assertEqual(self.tokens(), 0)
+
+    def test_hourly_buckets_preserve_model_breakdown(self) -> None:
+        p = self.log()
+        p.write_bytes(
+            line("a", "2026-01-01T10:00:00+00:00", model="claude-opus-4", toks=100)
+            + line("b", "2026-01-01T10:30:00+00:00", model="claude-sonnet-4", toks=40)
+            + line("c", "2026-01-01T10:45:00+00:00", model="claude-opus-4", toks=20)
+        )
+        self.update()
+        hourly = sorted(self.idx.aggregates("m", None)["hourly"])
+        self.assertEqual(
+            hourly,
+            [
+                (("2026-01-01", 3, 10, "opus-4"), 120, 2),
+                (("2026-01-01", 3, 10, "sonnet-4"), 40, 1),
+            ],
+        )
 
 
 def normalise(agg: dict) -> dict:

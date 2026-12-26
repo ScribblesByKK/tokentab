@@ -159,3 +159,36 @@ test('applyOverrides handles multi-model sessions without clobbering priced tota
   assert.equal(complete.sessions[0].unpriced, false)
   assert.equal(complete.sessions[1].cost, 12.5)
 })
+
+test('applyOverrides scales hourly cost per model when hourly rows include model', () => {
+  const payload = basePayload()
+  payload.daily.push({
+    date: '2026-12-18',
+    machine: 'local',
+    vendor: 'antigravity',
+    project: 'agent-spending',
+    model: 'priced-model',
+    cost: 10,
+    inputTokens: 1_000_000,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    totalTokens: 1_000_000,
+    unpriced: false,
+  })
+  payload.hourly = [
+    { date: '2026-12-18', dow: 4, hour: 10, machine: 'local', vendor: 'antigravity', model: 'gemini-helium-high', cost: 0, tokens: 1_000_000, events: 5 },
+    { date: '2026-12-18', dow: 4, hour: 11, machine: 'local', vendor: 'antigravity', model: 'gemini-helium-high', cost: 0, tokens: 2_500_000, events: 10 },
+    { date: '2026-12-18', dow: 4, hour: 10, machine: 'local', vendor: 'antigravity', model: 'priced-model', cost: 10, tokens: 1_000_000, events: 3 },
+  ]
+  const res = applyOverrides(payload, {
+    vendorOverrides: {},
+    modelRates: {
+      'gemini-helium-high': { input: 2, output: 10, cacheRead: 0.5, cacheWrite: 0 },
+    },
+  })
+  // Priced model hour stays exactly $10; unpriced model hours split its $8 override proportionally
+  assert.equal(res.hourly[2].cost, 10)
+  assert.ok(Math.abs(res.hourly[0].cost - (8 * 1_000_000) / 3_500_000) < 1e-9)
+  assert.ok(Math.abs(res.hourly[1].cost - (8 * 2_500_000) / 3_500_000) < 1e-9)
+})

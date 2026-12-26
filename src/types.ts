@@ -107,6 +107,7 @@ export interface HourlyRow {
   hour: number // 0..23
   machine: string
   vendor: string
+  model?: string
   cost: number
   tokens: number
   events: number

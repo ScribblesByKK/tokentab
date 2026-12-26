@@ -1357,8 +1357,8 @@ def collect_claude_for_machine(
     sess_titles = agg["sess_titles"]
     sess_branches = agg["sess_branches"]
     sess_efforts = agg["sess_efforts"]
-    for (d, wd, hr), toks, n in agg["hourly"]:
-        bucket = hourly_agg[(d, wd, hr, machine, "claude")]
+    for (d, wd, hr, model), toks, n in agg["hourly"]:
+        bucket = hourly_agg[(d, wd, hr, machine, "claude", model)]
         bucket["tokens"] += toks
         bucket["events"] += n
     unreadable_files = istats["unreadable"]
@@ -1675,7 +1675,7 @@ def collect_antigravity_for_machine(
                     b["cost"] += step_cost
                     b["unpriced"] = b["unpriced"] or step_unpriced
 
-                    hkey = (date_str, dt.weekday(), dt.hour, machine, "antigravity")
+                    hkey = (date_str, dt.weekday(), dt.hour, machine, "antigravity", model)
                     hourly_agg[hkey]["tokens"] += inp + out + cr + cw
                     hourly_agg[hkey]["events"] += 1
                     hourly_agg[hkey]["cost"] += step_cost
@@ -1850,7 +1850,7 @@ def collect_pi_for_machine(
             b = agg[(date_str, proj, model)]
             b["inp"] += inp; b["out"] += out; b["cr"] += cr; b["cw"] += cw; b["cost"] += cost
             b["unpriced"] = b["unpriced"] or missing
-            h = hourly_agg[(date_str, dt.weekday(), dt.hour, machine, "pi")]
+            h = hourly_agg[(date_str, dt.weekday(), dt.hour, machine, "pi", model)]
             h["tokens"] += inp + out + cr + cw
             h["events"] += 1
             h["cost"] += cost
@@ -1989,7 +1989,7 @@ def main() -> None:
     resolver = OriginResolver(local_name, aliases)
     daily_rows: list[dict] = []
     session_rows: list[dict] = []
-    hourly_agg: dict[tuple[str, int, int, str, str], dict] = defaultdict(
+    hourly_agg: dict[tuple[str, int, int, str, str, str], dict] = defaultdict(
         lambda: {"tokens": 0, "events": 0, "cost": 0.0}
     )
     unpriced: set[str] = set()
@@ -2045,26 +2045,35 @@ def main() -> None:
     close_usage_indexes()
     PROGRESS.step("*", "write", "running", "Writing the report")
 
-    # Allocate daily cost proportionally into hourly buckets for richer hourly cost charts
+    # Allocate daily cost proportionally into hourly buckets (per model when available) for richer hourly cost charts
+    cost_by_day_mvm: dict[tuple[str, str, str, str], float] = defaultdict(float)
     cost_by_day_mv: dict[tuple[str, str, str], float] = defaultdict(float)
     for r in daily_rows:
+        cost_by_day_mvm[(r["date"], r["machine"], r["vendor"], r["model"])] += r["cost"]
         cost_by_day_mv[(r["date"], r["machine"], r["vendor"])] += r["cost"]
+    tok_by_day_mvm: dict[tuple[str, str, str, str], int] = defaultdict(int)
     tok_by_day_mv: dict[tuple[str, str, str], int] = defaultdict(int)
-    for (d, _dow, _h, m, v), b in hourly_agg.items():
+    for (d, _dow, _h, m, v, model), b in hourly_agg.items():
+        tok_by_day_mvm[(d, m, v, model)] += b["tokens"]
         tok_by_day_mv[(d, m, v)] += b["tokens"]
 
     hourly_rows = []
-    for (d, dow, h, m, v), b in sorted(hourly_agg.items()):
-        total_tok = tok_by_day_mv[(d, m, v)]
+    for (d, dow, h, m, v, model), b in sorted(hourly_agg.items()):
         est_cost = b["cost"]
-        if est_cost == 0 and total_tok > 0 and cost_by_day_mv[(d, m, v)] > 0:
-            est_cost = cost_by_day_mv[(d, m, v)] * (b["tokens"] / total_tok)
+        if est_cost == 0:
+            m_tok = tok_by_day_mvm[(d, m, v, model)]
+            m_cost = cost_by_day_mvm[(d, m, v, model)]
+            if model and m_tok > 0 and m_cost > 0:
+                est_cost = m_cost * (b["tokens"] / m_tok)
+            elif not model and tok_by_day_mv[(d, m, v)] > 0 and cost_by_day_mv[(d, m, v)] > 0:
+                est_cost = cost_by_day_mv[(d, m, v)] * (b["tokens"] / tok_by_day_mv[(d, m, v)])
         hourly_rows.append({
             "date": d,
             "dow": dow,
             "hour": h,
             "machine": m,
             "vendor": v,
+            "model": model,
             "cost": round(est_cost, 6),
             "tokens": b["tokens"],
             "events": b["events"],

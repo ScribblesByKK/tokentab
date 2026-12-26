@@ -446,9 +446,10 @@ export default function App() {
       if (h.date < range.start || h.date > range.end) return false
       if (selectedVendors.length > 0 && !selectedVendors.includes(h.vendor)) return false
       if (selectedMachine && h.machine !== selectedMachine) return false
+      if (selectedModel && h.model && h.model !== selectedModel) return false
       return true
     })
-  }, [derived, range, selectedVendors, selectedMachine])
+  }, [derived, range, selectedVendors, selectedMachine, selectedModel])
 
   const activeVendors = useMemo(() => {
     if (!derived) return []

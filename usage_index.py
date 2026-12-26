@@ -245,9 +245,9 @@ class UsageIndex:
         q.execute("INSERT INTO winners SELECT e.rowid FROM events e JOIN files f ON f.id=e.fid "
                   "WHERE e.machine=? AND f.present=1 AND e.mid IS NULL", (machine,))
         out["hourly"] = [
-            ((d, wd, h), toks, n) for d, wd, h, toks, n in q.execute(
-                "SELECT e.date, e.wd, e.hour, SUM(e.toks), COUNT(*) FROM events e JOIN winners w ON w.rid=e.rowid "
-                "WHERE e.date>=? GROUP BY e.date, e.wd, e.hour", (since,))]
+            ((d, wd, h, model), toks, n) for d, wd, h, model, toks, n in q.execute(
+                "SELECT e.date, e.wd, e.hour, e.model, SUM(e.toks), COUNT(*) FROM events e JOIN winners w ON w.rid=e.rowid "
+                "WHERE e.date>=? GROUP BY e.date, e.wd, e.hour, e.model", (since,))]
         pdm: dict[tuple[str, str, str], Counter] = defaultdict(Counter)
         for proj, d, model, cwd, toks in q.execute(
                 "SELECT e.proj, e.date, e.model, e.cwd, SUM(e.toks) FROM events e JOIN winners w ON w.rid=e.rowid "

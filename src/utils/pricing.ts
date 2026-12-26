@@ -168,29 +168,43 @@ export function applyOverrides(payload: SpendPayload, overrides: UserOverrides):
 
   const origCostByDmv = new Map<string, number>()
   const newCostByDmv = new Map<string, number>()
+  const origCostByDmvm = new Map<string, number>()
+  const newCostByDmvm = new Map<string, number>()
   for (let i = 0; i < payload.daily.length; i++) {
     const orig = payload.daily[i]
     const updated = daily[i]
-    const key = `${orig.date}\0${orig.machine}\0${orig.vendor}`
-    origCostByDmv.set(key, (origCostByDmv.get(key) ?? 0) + orig.cost)
-    newCostByDmv.set(key, (newCostByDmv.get(key) ?? 0) + updated.cost)
+    const dmv = `${orig.date}\0${orig.machine}\0${orig.vendor}`
+    const dmvm = `${dmv}\0${orig.model}`
+    origCostByDmv.set(dmv, (origCostByDmv.get(dmv) ?? 0) + orig.cost)
+    newCostByDmv.set(dmv, (newCostByDmv.get(dmv) ?? 0) + updated.cost)
+    origCostByDmvm.set(dmvm, (origCostByDmvm.get(dmvm) ?? 0) + orig.cost)
+    newCostByDmvm.set(dmvm, (newCostByDmvm.get(dmvm) ?? 0) + updated.cost)
   }
 
   const tokByDmv = new Map<string, number>()
   const origHourlyCostByDmv = new Map<string, number>()
+  const tokByDmvm = new Map<string, number>()
+  const origHourlyCostByDmvm = new Map<string, number>()
   for (const h of payload.hourly) {
-    const key = `${h.date}\0${h.machine}\0${h.vendor}`
-    tokByDmv.set(key, (tokByDmv.get(key) ?? 0) + h.tokens)
-    origHourlyCostByDmv.set(key, (origHourlyCostByDmv.get(key) ?? 0) + h.cost)
+    const dmv = `${h.date}\0${h.machine}\0${h.vendor}`
+    tokByDmv.set(dmv, (tokByDmv.get(dmv) ?? 0) + h.tokens)
+    origHourlyCostByDmv.set(dmv, (origHourlyCostByDmv.get(dmv) ?? 0) + h.cost)
+    if (h.model) {
+      const dmvm = `${dmv}\0${h.model}`
+      tokByDmvm.set(dmvm, (tokByDmvm.get(dmvm) ?? 0) + h.tokens)
+      origHourlyCostByDmvm.set(dmvm, (origHourlyCostByDmvm.get(dmvm) ?? 0) + h.cost)
+    }
   }
 
   const hourly = payload.hourly.map(h => {
-    const key = `${h.date}\0${h.machine}\0${h.vendor}`
-    const origCost = origCostByDmv.get(key) ?? 0
-    const newCost = newCostByDmv.get(key) ?? origCost
+    const dmv = `${h.date}\0${h.machine}\0${h.vendor}`
+    const useModel = Boolean(h.model)
+    const key = useModel ? `${dmv}\0${h.model}` : dmv
+    const origCost = (useModel ? origCostByDmvm : origCostByDmv).get(key) ?? 0
+    const newCost = (useModel ? newCostByDmvm : newCostByDmv).get(key) ?? origCost
     if (Math.abs(newCost - origCost) <= 1e-9) return h
-    const totalTok = tokByDmv.get(key) ?? 0
-    const origHourlyCost = origHourlyCostByDmv.get(key) ?? 0
+    const totalTok = (useModel ? tokByDmvm : tokByDmv).get(key) ?? 0
+    const origHourlyCost = (useModel ? origHourlyCostByDmvm : origHourlyCostByDmv).get(key) ?? 0
     let estCost = h.cost
     if (origCost === 0 && totalTok > 0) {
       estCost = newCost * (h.tokens / totalTok)
