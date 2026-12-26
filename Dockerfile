@@ -1,5 +1,5 @@
 # Stage 1: Build React dashboard and grab the static ccusage binary (no Node in final image)
-FROM node:22-slim AS builder
+FROM node:26-slim AS builder
 WORKDIR /build
 
 COPY package.json package-lock.json ./
