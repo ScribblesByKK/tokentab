@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import datetime
 import functools
+import gzip
 import hmac
 import http.server
 import json
@@ -80,6 +81,41 @@ def apply_progress_event(state: dict, line: str) -> bool:
 
 CONFIG_FILE = pathlib.Path(os.environ.get("CONFIG_PATH", str(HERE / "config.json")))
 OVERRIDES_FILE = pathlib.Path(os.environ.get("OVERRIDES_PATH", str(DATA_FILE.parent / "overrides.json")))
+_data_gzip_cache: tuple[tuple[int, int] | None, bytes] = (None, b"")
+
+
+def _accepts_gzip(header: str | None) -> bool:
+    if not header:
+        return False
+    for part in header.split(","):
+        name, _, params = part.strip().lower().partition(";")
+        if name.strip() == "gzip":
+            for p in params.split(";"):
+                k, _, v = p.strip().partition("=")
+                if k.strip() == "q":
+                    try:
+                        return float(v.strip()) > 0
+                    except ValueError:
+                        return False
+            return True
+    return False
+
+
+def _read_data_json(want_gzip: bool) -> tuple[bytes, bool]:
+    """Return data.json bytes (gzip-compressed when requested), caching the compressed copy by mtime/size."""
+    global _data_gzip_cache
+    if not want_gzip:
+        return DATA_FILE.read_bytes(), False
+    st = DATA_FILE.stat()
+    sig = (st.st_mtime_ns, st.st_size)
+    with _lock:
+        cached_sig, cached_gz = _data_gzip_cache
+        if cached_sig == sig:
+            return cached_gz, True
+    gz = gzip.compress(DATA_FILE.read_bytes(), compresslevel=6)
+    with _lock:
+        _data_gzip_cache = (sig, gz)
+    return gz, True
 
 
 def _empty_overrides() -> dict:
@@ -480,10 +516,13 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             if not DATA_FILE.exists():
                 self._send_json(404, {"error": "data.json not generated yet"})
                 return
-            body = DATA_FILE.read_bytes()
+            body, is_gz = _read_data_json(_accepts_gzip(self.headers.get("Accept-Encoding")))
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Vary", "Accept-Encoding")
+            if is_gz:
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
